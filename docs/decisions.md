@@ -162,3 +162,44 @@ table). Watch `Episode_Termination/slip` and `ball_break` in the first G1 runs (
 **Throughput**, Stage B, random actions, L4, steady state (first 20 steps excluded, 300 timed):
 1024 envs 43,841 env-steps/s; 2048 envs 74,547; 4096 envs 134,495. Down from 159,297 before grip
 sensing (LAT-59 entry); the contact sensors and pad shapes cost about 15%.
+
+## 2026-12-16: Multi-attempt episodes (LAT-55)
+
+An *attempt* is one env episode in Isaac Lab's sense: it ends on success, slip, break, drop or
+time-out, and the env auto-resets arm and ball. An *episode* is up to N attempts at the same ball and
+ends at the first success or after attempt N (proposal default 2). `src/icp/attempts.py`:
+
+- **`AttemptTracker`** (on the env, `env.attempts`): the hidden-property reset event asks it, for the
+  envs being reset, whether a new episode starts, and resamples properties only there. Other envs keep
+  their ball for the next attempt (a fresh copy after a break: nothing physical persists). N is the
+  event parameter `attempts_per_episode`; the default 1 gives plain single-attempt episodes (G1).
+- **`MultiAttemptVecEnv`** wraps the rsl_rl vec env. The learner sees `done` only at episode end, so
+  recurrent state and returns carry across attempts; a time-out counts as truncation only when it
+  ends the episode (attempt N), so mid-episode attempt ends bootstrap through.
+- **Observation:** the policy group gets two values: the previous attempt's return divided by the
+  success bonus, and an attempt-boundary flag. **The return is held for the whole attempt; the flag
+  is 1 only on the first step of attempts 2..N.** Held, because a memoryless or short-context policy
+  would otherwise see it for one step only; the one-step flag still marks the boundary exactly.
+  Both are 0 in the first attempt. No categorical outcome (agreed): "break" would give the type away.
+- **Logging:** `Attempt/success_rate_k` and `Attempt/share_k` in the rsl_rl log, over a recent window
+  (counts decay by 0.99 per step); per-step `attempt_end`, `attempt_index` and `attempt_outcome` in
+  the step extras for evaluation.
+- **Not supported:** calling `env.reset()` mid-run. It would count as an attempt end for every env.
+
+Checks. CPU tests on a fake vectorised env (`tests/test_attempts.py`), with attempts ending at random
+times and outcomes so envs sit at different attempt indices:
+- properties fixed within an episode and resampled at its end;
+- exactly one learner `done` per episode, at the first success or attempt N;
+- attempt index, previous-return and flag features correct;
+- truncation only at episode end.
+Removing the success rule makes one test fail, as it should.
+
+On the real env (`modal_apps/attempts_check.py`, Stage A, N = 4, 256 envs, random actions, 0.4 s
+attempts, 200 steps):
+- PhysX masses match `hidden_props` within 6e-8 at every step;
+- 0 property changes within an episode, and 0 episode ends without a change;
+- 2,560 attempt ends produced 512 episode ends, each after exactly 4 attempts;
+- the boundary flag fired on exactly the 2,048 mid-episode attempt ends;
+- the policy observation is 40 values.
+The success path in the real env is covered only by the CPU tests, because random actions never
+lift the ball.

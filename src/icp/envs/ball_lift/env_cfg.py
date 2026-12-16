@@ -142,6 +142,11 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
     )
     self.events.hidden_props = EventTerm(func=mdp.apply_hidden_props, mode="reset", params={"stage_cfg": self.stage_cfg()})
     self.observations.privileged = PrivilegedCfg()
+    # The stock curriculum raises the action-rate and joint-velocity penalties 1000x (to -0.1) after
+    # 10,000 env steps (PPO iteration ~417). In the first pilot it pushed 3 of 4 runs that had not
+    # learned to lift by then into standing still. Keep the base weights (-1e-4) throughout.
+    self.curriculum.action_rate = None
+    self.curriculum.joint_vel = None
 
     sensors = {"sensor_names": FINGER_SENSORS}
     self.terminations.slip = DoneTerm(

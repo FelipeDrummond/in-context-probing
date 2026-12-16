@@ -31,6 +31,8 @@ isaac_image = (
     "PRIVACY_CONSENT": "Y",
     "NVIDIA_DRIVER_CAPABILITIES": "all",
   })
+  # rsl_rl imports GitPython, which fails without a git binary. Last, so earlier layers stay cached.
+  .apt_install("git")
 )
 
 # Build steps must come before local files are added, so extend isaac_image, not this one.

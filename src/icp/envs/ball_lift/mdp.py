@@ -125,6 +125,27 @@ class ball_slip(ManagerTermBase):
     return moved | dropped
 
 
+class ball_success(ManagerTermBase):
+  """Termination: success. Both fingers grip the ball (each above contact_force) with its centre above
+  height for hold_steps consecutive steps. Heights are above the env origin."""
+
+  def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRLEnv):
+    super().__init__(cfg, env)
+    self.count = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+
+  def reset(self, env_ids: Sequence[int] | None = None) -> None:
+    self.count[slice(None) if env_ids is None else env_ids] = 0
+
+  def __call__(
+    self, env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float, height: float, hold_steps: int,
+  ) -> torch.Tensor:
+    ball: RigidObject = env.scene["object"]
+    up = ball.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2] > height
+    held = (finger_forces(env, sensor_names) > contact_force).all(dim=-1) & up
+    self.count = torch.where(held, self.count + 1, 0)
+    return self.count >= hold_steps
+
+
 class GripForceAction(JointEffortAction):
   """One action in [-1, 1] for both fingers: each finger joint gets effort = action * scale.
 

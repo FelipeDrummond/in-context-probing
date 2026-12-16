@@ -56,6 +56,13 @@ CONTACT_FORCE = 0.2  # N
 SLIP_DISTANCE = 0.02  # m
 LIFT_HEIGHT = 0.06  # m above the env origin; the resting ball's centre is at about 0.022 m
 DROP_HEIGHT = 0.04  # m
+# Success: gripped (both fingers above CONTACT_FORCE) with the ball centre above SUCCESS_HEIGHT for
+# SUCCESS_HOLD_S; ends the attempt with SUCCESS_BONUS. Failure costs are multiples of the bonus, the
+# unit of docs/probe_model.md. The bonus exceeds the shaped lift reward the policy forgoes by ending
+# early (about 0.5 per step, so about 25 discounted at gamma 0.98).
+SUCCESS_HEIGHT = 0.15  # m above the env origin
+SUCCESS_HOLD_S = 0.5
+SUCCESS_BONUS = 50.0
 
 
 @configclass
@@ -145,16 +152,23 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
     self.terminations.ball_break = DoneTerm(
       func=mdp.ball_break, params={**sensors, "break_force": getattr(self.stage_cfg(), "break_force", float("inf"))},
     )
-    # One-off failure costs, in episode-reward units: the reward manager multiplies by the step dt.
-    # For scale, holding the ball lifted earns 15 per second.
     step_dt = self.sim.dt * self.decimation
-    for term, cost in self.failure_costs().items():
-      setattr(self.rewards, f"{term}_cost", RewTerm(
-        func=isaaclab_mdp.is_terminated_term, params={"term_keys": term}, weight=-cost / step_dt,
+    self.terminations.success = DoneTerm(
+      func=mdp.ball_success,
+      params={**sensors, "contact_force": CONTACT_FORCE, "height": SUCCESS_HEIGHT,
+              "hold_steps": round(SUCCESS_HOLD_S / step_dt)},
+    )
+    # One-off rewards on these terminations, in episode-reward units: the reward manager multiplies by
+    # the step dt. For scale, holding the ball lifted earns 15 per second.
+    outcomes = {"success": SUCCESS_BONUS} | {t: -c * SUCCESS_BONUS for t, c in self.failure_costs().items()}
+    for term, value in outcomes.items():
+      setattr(self.rewards, f"{term}_outcome", RewTerm(
+        func=isaaclab_mdp.is_terminated_term, params={"term_keys": term}, weight=value / step_dt,
       ))
 
   def failure_costs(self) -> dict[str, float]:
-    return {"slip": 5.0}  # Stage A: mild; fragile balls never occur
+    """Failure cost per termination, in units of the success bonus (c_f in docs/probe_model.md)."""
+    return {"slip": 0.2}  # Stage A: mild; fragile balls never occur
 
 
 @configclass
@@ -163,5 +177,5 @@ class BallLiftStageBEnvCfg(BallLiftStageAEnvCfg):
     return StageBCfg()
 
   def failure_costs(self) -> dict[str, float]:
-    # Default for G1; M3 sweeps the failure cost.
-    return {"slip": 30.0, "ball_break": 30.0}
+    # c_f = 1 is the default for G1; M3 sweeps it.
+    return {"slip": 1.0, "ball_break": 1.0}

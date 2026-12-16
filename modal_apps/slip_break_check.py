@@ -45,6 +45,7 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
   cfg = parse_env_cfg(task, device="cuda:0", num_envs=num_envs)
   cfg.scene.robot.init_state.joint_pos.update(FRANKA_READY_POSE)
   cfg.episode_length_s = 20.0  # the script, not the time limit, ends the run
+  cfg.terminations.success.params["height"] = 100.0  # the ball starts in the air here; test slip/break only
   env = gym.make(task, cfg=cfg)
   u = env.unwrapped
   env.reset(seed=0)

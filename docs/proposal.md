@@ -67,6 +67,12 @@ Main metric: success against attempt number, at fixed weights.
   failure map.
 - **M4 Generalization.** **G4:** Baoding rotations collapse under ball-mass scaling → transfer
   to Baoding; otherwise box with a hidden centre of mass.
+  **Stretch (second embodiment, agreed 2026-12-16):** a humanoid lifting a box with hidden mass
+  or centre of mass, as a secondary result that probing carries over to another body. Starts only
+  after G1 passes; no tickets until then. The box must be too big or heavy for a two-arm hug
+  with a wide stance to be safe for every hidden case, or a single robust action covers all
+  cases and probing no longer pays. Not part of the main result: balance and whole-body failures
+  would blur the success-vs-attempt curve, and training is far slower.
 - **M5 Write-up.**
 
 ## Design defaults (agreed 2026-12-16)

@@ -14,6 +14,8 @@ from isaaclab.sensors import ContactSensor
 from isaaclab.utils import configclass
 from isaaclab_tasks.manager_based.manipulation.lift import mdp as lift_mdp
 
+from icp.attempts import AttemptTracker
+
 from .hidden import FRAGILE, FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
 
 if TYPE_CHECKING:
@@ -27,18 +29,25 @@ class apply_hidden_props(ManagerTermBase):
 
   Keeps the samples in env.hidden_props (num_envs, 3) on the env device, read by `hidden_props`.
   Inertia is scaled by new mass / default mass, as in Isaac Lab's randomize_rigid_body_mass.
+  With attempts_per_episode > 1, env.attempts (src/icp/attempts.py) decides which resets start a new
+  episode; only those envs get new properties. The others keep the same ball for their next attempt.
   """
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRLEnv):
     super().__init__(cfg, env)
     env.hidden_props = torch.zeros(env.num_envs, 3, device=env.device)
+    env.attempts = AttemptTracker(env.num_envs, cfg.params.get("attempts_per_episode", 1), env.device)
 
   def __call__(
     self, env: ManagerBasedRLEnv, env_ids: torch.Tensor | None, stage_cfg: StageACfg | StageBCfg,
-    asset_cfg: SceneEntityCfg = SceneEntityCfg("object"),
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("object"), attempts_per_episode: int = 1,
   ) -> None:
     if env_ids is None:
       env_ids = torch.arange(env.num_envs, device=env.device)
+    success = env.termination_manager.get_term("success")[env_ids]
+    env_ids = env_ids[env.attempts.on_reset(env_ids, success)]
+    if len(env_ids) == 0:
+      return
     h = sample_hidden(stage_cfg, len(env_ids), device=env.device)
     env.hidden_props[env_ids] = h
 

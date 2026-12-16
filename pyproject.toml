@@ -1,0 +1,19 @@
+[project]
+name = "icp"
+version = "0.1.0"
+description = "In-context probing: learning an object's hidden physical properties from the robot's own interaction"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "modal>=1.7.0",
+    "numpy>=2.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

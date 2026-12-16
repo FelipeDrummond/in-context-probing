@@ -19,12 +19,6 @@ from icp.modal_images import icp_image
 
 app = modal.App("icp-grip-check", image=icp_image)
 
-READY_POSE = {
-  "panda_joint1": 0.0, "panda_joint2": -0.785, "panda_joint3": 0.0, "panda_joint4": -2.356,
-  "panda_joint5": 0.0, "panda_joint6": 1.571, "panda_joint7": 0.785,
-}
-
-
 @app.function(gpu="L4", timeout=900)
 def grip_check(num_envs: int, g_min: float, squeeze_steps: int, hold_steps: int) -> dict:
   from isaaclab.app import AppLauncher
@@ -38,12 +32,12 @@ def grip_check(num_envs: int, g_min: float, squeeze_steps: int, hold_steps: int)
   from isaaclab_tasks.utils import parse_env_cfg
 
   import icp.tasks  # noqa: F401
-  from icp.envs.ball_lift.env_cfg import GRIP_FORCE_MAX
+  from icp.envs.ball_lift.env_cfg import FRANKA_READY_POSE, GRIP_FORCE_MAX
   from icp.envs.ball_lift.hidden import FRICTION, MASS
 
   task = "ICP-BallLift-Franka-StageA-v0"
   cfg = parse_env_cfg(task, device="cuda:0", num_envs=num_envs)
-  cfg.scene.robot.init_state.joint_pos.update(READY_POSE)  # zero arm action holds the default pose
+  cfg.scene.robot.init_state.joint_pos.update(FRANKA_READY_POSE)  # zero arm action holds the default pose
   env = gym.make(task, cfg=cfg)
   u = env.unwrapped
   obs, _ = env.reset(seed=0)

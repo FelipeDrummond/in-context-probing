@@ -110,3 +110,55 @@ Found along the way:
 - **Smallest command:** at 0.4 N the fingers closed past the ball (no contact). Commands below about
   1 N per finger do not catch a ball reliably.
 
+
+## 2026-12-16: Slip and break, stage configs, smoke check and throughput (LAT-61)
+
+One env episode is one attempt (the multi-attempt wrapper is LAT-55). New termination terms, logged
+separately by Isaac Lab as `Episode_Termination/slip` and `Episode_Termination/ball_break`:
+
+- **Slip** (`mdp.ball_slip`): the ball counts as grasped while both fingers press on it with more than
+  0.2 N. An attempt ends if a grasped ball moves more than 2 cm relative to the fingertip point (from
+  where the grasp began), or if a ball grasped above 6 cm falls back below 4 cm (a drop). Heights are
+  ball-centre heights above the env origin; a resting ball sits at 2.2 cm. A ball the fingers never
+  grasped cannot slip; missing it just earns no lift reward.
+- **Break** (`mdp.ball_break`): a fragile ball breaks when either finger presses on it with more than
+  3 N. Only finger-ball force counts, so table impacts never break it. A finger pressing the ball into
+  the table does count.
+- **Failure costs** (one-off rewards on these terminations, in episode-reward units; holding the ball
+  lifted earns 15 per second): Stage A slip 5 (mild); Stage B slip 30 and break 30, a default for G1
+  that M3 sweeps. The stock `time_out` and `object_dropping` terms stay.
+
+**Stage configs.** Stage A: mass U(0.05, 1.0) kg, friction U(0.3, 1.2), never fragile, slip cost 5.
+Stage B: heavy 1.0 kg or fragile 0.1 kg with p = 0.5, friction 0.8, break force 3 N, slip and break
+cost 30. Heavy balls need about 6.1 N per finger by Coulomb friction (about 5 N measured), so the
+3 N break force leaves no single grip force that holds a heavy ball and spares a fragile one.
+
+**Smoke check** (`modal_apps/slip_break_check.py`, Modal L4, 512 envs per stage). Ready pose, gripper
+pointing down; grip commands 0.4–20 N per finger. The ball is grasped with its weight supported, then
+lifted 15 cm by differential IK over 0.6 s (peak acceleration about 2 m/s²) and held 0.5 s. Outcomes come
+from the env's own termination terms. Stage B, share of envs per outcome:
+
+| Command per finger | Heavy: held / slip | Fragile: held / slip / break |
+|---|---|---|
+| 0–1 N | 0 / 100% | 73% / 27% / 0 |
+| 1–2 N | 0 / 100% | 100% / 0 / 0 |
+| 2–3 N | 0 / 100% | 93% / 0 / 7% |
+| 3–4 N | 0 / 100% | 0 / 0 / 100% |
+| 4–5 N | 91% / 9% | 0 / 0 / 100% |
+| 5–20 N | 100% / 0 | 0 / 0 / 100% |
+
+In every command bin, at least one type fails in every env, so no fixed grip works for both. Breaks happen while squeezing (first 0.2 s),
+slips during the lift (0.6–1.2 s). The largest peak force on an unbroken fragile ball was 1.06× its
+command, so contact transients do not cause breaks.
+
+Stage A, held fraction by squeeze force over Coulomb need (m·9.81 / 2μ per finger): below 0.5: 13%
+(40 envs); 0.5–0.8: 73% (37); 0.8 and above: 100% (435). By command: 19% below 1 N, 31% at 1–2 N,
+58% at 2–3 N, 89% at 3–4 N, 100% from 4 N. One env had no termination but lost the ball: at 0.4 N the
+fingers closed past it, so it was never grasped (not a slip).
+
+Not checked yet: false slips or breaks during free exploration (for example regrasping a ball on the
+table). Watch `Episode_Termination/slip` and `ball_break` in the first G1 runs (LAT-62).
+
+**Throughput**, Stage B, random actions, L4, steady state (first 20 steps excluded, 300 timed):
+1024 envs 43,841 env-steps/s; 2048 envs 74,547; 4096 envs 134,495. Down from 159,297 before grip
+sensing (LAT-59 entry); the contact sensors and pad shapes cost about 15%.

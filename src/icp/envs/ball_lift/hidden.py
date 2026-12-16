@@ -24,6 +24,9 @@ class StageBCfg:
   fragile_mass: float = 0.1  # kg
   friction: float = 0.8
   p_fragile: float = 0.5
+  # A fragile ball breaks when either finger's normal force exceeds this (N). Below the heavy ball's
+  # holding force, so no single grip force both holds a heavy ball and spares a fragile one.
+  break_force: float = 3.0
 
 
 def sample_hidden(

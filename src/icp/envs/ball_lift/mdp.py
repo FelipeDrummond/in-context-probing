@@ -8,16 +8,18 @@ import torch
 from isaaclab.assets import RigidObject
 from isaaclab.envs.mdp.actions.actions_cfg import JointEffortActionCfg
 from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
-from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
+from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg, TerminationTermCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.sim.spawners.from_files.from_files import _spawn_from_usd_file
 from isaaclab.sim.utils import clone
 from isaaclab.utils import configclass
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-from .hidden import FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
+from .hidden import FRAGILE, FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
 
 if TYPE_CHECKING:
+  from collections.abc import Sequence
+
   from isaaclab.envs import ManagerBasedRLEnv
 
 
@@ -66,10 +68,61 @@ def hidden_props(env: ManagerBasedRLEnv) -> torch.Tensor:
   return env.hidden_props
 
 
+def finger_forces(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...]) -> torch.Tensor:
+  """Measured finger-ball normal force per finger (N), shape (num_envs, num_fingers)."""
+  sensors: list[ContactSensor] = [env.scene.sensors[n] for n in sensor_names]
+  return torch.stack([s.data.force_matrix_w[:, 0, 0].norm(dim=-1) for s in sensors], dim=-1)
+
+
 def finger_contact_force(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], scale: float) -> torch.Tensor:
   """Policy observation: measured finger-ball normal force per finger, times scale. Shape (num_envs, 2)."""
-  sensors: list[ContactSensor] = [env.scene.sensors[n] for n in sensor_names]
-  return torch.stack([s.data.force_matrix_w[:, 0, 0].norm(dim=-1) for s in sensors], dim=-1) * scale
+  return finger_forces(env, sensor_names) * scale
+
+
+def ball_break(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], break_force: float) -> torch.Tensor:
+  """Termination: a fragile ball squeezed by either finger with more than break_force newtons.
+
+  Only finger-ball force counts; impacts with the table never break the ball.
+  """
+  return (env.hidden_props[:, FRAGILE] > 0.5) & (finger_forces(env, sensor_names).amax(dim=-1) > break_force)
+
+
+class ball_slip(ManagerTermBase):
+  """Termination: the ball slips.
+
+  Two cases. (1) While both fingers touch the ball (force above contact_force), the ball moves more
+  than slip_distance relative to the fingertip point, measured from where the grasp began. (2) A ball
+  that was grasped above lift_height falls back below drop_height (a drop).
+  Heights are above the env origin; the resting ball's centre sits at about 0.022 m.
+  """
+
+  def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRLEnv):
+    super().__init__(cfg, env)
+    n = env.num_envs
+    self.grasped = torch.zeros(n, dtype=torch.bool, device=env.device)
+    self.lifted = torch.zeros(n, dtype=torch.bool, device=env.device)
+    self.grasp_rel = torch.zeros(n, 3, device=env.device)  # ball position relative to the TCP at grasp start
+
+  def reset(self, env_ids: Sequence[int] | None = None) -> None:
+    ids = slice(None) if env_ids is None else env_ids
+    self.grasped[ids] = False
+    self.lifted[ids] = False
+
+  def __call__(
+    self, env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float, slip_distance: float,
+    lift_height: float, drop_height: float,
+  ) -> torch.Tensor:
+    ball: RigidObject = env.scene["object"]
+    rel = ball.data.root_pos_w - env.scene["ee_frame"].data.target_pos_w[:, 0]
+    height = ball.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
+    in_grasp = (finger_forces(env, sensor_names) > contact_force).all(dim=-1)
+    start = in_grasp & ~self.grasped
+    self.grasp_rel[start] = rel[start]
+    self.grasped = in_grasp  # losing contact ends the grasp; the next one gets a new reference
+    moved = in_grasp & ((rel - self.grasp_rel).norm(dim=-1) > slip_distance)
+    self.lifted |= in_grasp & (height > lift_height)
+    dropped = self.lifted & (height < drop_height)
+    return moved | dropped
 
 
 class GripForceAction(JointEffortAction):

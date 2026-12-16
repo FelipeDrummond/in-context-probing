@@ -17,7 +17,9 @@ from isaaclab.assets import RigidObjectCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
 from isaaclab_assets.robots.franka import FRANKA_PANDA_CFG
@@ -40,6 +42,20 @@ GRIP_FORCE_MAX = 20.0
 # Stiffness 0 so the command is a force, not a position; implicit damping only slows the fingers
 # (free closing speed about force / damping, so 2 m/s at full force).
 FINGER_DAMPING = 10.0
+# Franka "ready" pose, gripper pointing straight down (the lift task's default pose tilts it ~45 deg).
+# Used by the scripted checks; the env's own default pose is the stock one.
+FRANKA_READY_POSE = {
+  "panda_joint1": 0.0, "panda_joint2": -0.785, "panda_joint3": 0.0, "panda_joint4": -2.356,
+  "panda_joint5": 0.0, "panda_joint6": 1.571, "panda_joint7": 0.785,
+}
+FINGER_SENSORS = ("left_finger_contact", "right_finger_contact")
+# Slip (see mdp.ball_slip): grasped = both fingers above CONTACT_FORCE; a grasped ball moving more than
+# SLIP_DISTANCE relative to the fingertip point, or a ball grasped above LIFT_HEIGHT falling below
+# DROP_HEIGHT, ends the attempt. The stock task counts a ball as lifted above 0.04 m.
+CONTACT_FORCE = 0.2  # N
+SLIP_DISTANCE = 0.02  # m
+LIFT_HEIGHT = 0.06  # m above the env origin; the resting ball's centre is at about 0.022 m
+DROP_HEIGHT = 0.04  # m
 
 
 @configclass
@@ -120,8 +136,32 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
     self.events.hidden_props = EventTerm(func=mdp.apply_hidden_props, mode="reset", params={"stage_cfg": self.stage_cfg()})
     self.observations.privileged = PrivilegedCfg()
 
+    sensors = {"sensor_names": FINGER_SENSORS}
+    self.terminations.slip = DoneTerm(
+      func=mdp.ball_slip,
+      params={**sensors, "contact_force": CONTACT_FORCE, "slip_distance": SLIP_DISTANCE,
+              "lift_height": LIFT_HEIGHT, "drop_height": DROP_HEIGHT},
+    )
+    self.terminations.ball_break = DoneTerm(
+      func=mdp.ball_break, params={**sensors, "break_force": getattr(self.stage_cfg(), "break_force", float("inf"))},
+    )
+    # One-off failure costs, in episode-reward units: the reward manager multiplies by the step dt.
+    # For scale, holding the ball lifted earns 15 per second.
+    step_dt = self.sim.dt * self.decimation
+    for term, cost in self.failure_costs().items():
+      setattr(self.rewards, f"{term}_cost", RewTerm(
+        func=isaaclab_mdp.is_terminated_term, params={"term_keys": term}, weight=-cost / step_dt,
+      ))
+
+  def failure_costs(self) -> dict[str, float]:
+    return {"slip": 5.0}  # Stage A: mild; fragile balls never occur
+
 
 @configclass
 class BallLiftStageBEnvCfg(BallLiftStageAEnvCfg):
   def stage_cfg(self) -> StageACfg | StageBCfg:
     return StageBCfg()
+
+  def failure_costs(self) -> dict[str, float]:
+    # Default for G1; M3 sweeps the failure cost.
+    return {"slip": 30.0, "ball_break": 30.0}

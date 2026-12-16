@@ -54,3 +54,59 @@ PPO training throughput comes with the launcher (LAT-62).
 
 **Isaac Sim limit:** creating a second env in a process after `env.close()` hung for over 9 minutes
 (the container ran about 15 minutes before it was stopped). Checks now use one container per env and skip `close()`.
+
+## 2026-12-16: Grip-force control and finger force sensing (LAT-60)
+
+The stock gripper (binary open/close, stiff position control) is replaced so the policy sets how hard
+it squeezes:
+
+- **Action:** one value in [-1, 1] for both fingers (`GripForceAction`); each finger joint gets effort
+  `-20 N × action`, so +1 closes with 20 N per finger and -1 opens. One value keeps the two finger forces
+  equal. The arm action is unchanged; the action size stays 8 (7 arm + 1 grip).
+- **Finger actuator:** stiffness 0, so the command is a force, not a position. Damping 10 N·s/m slows the
+  fingers only (closing speed about force / damping). Effort limit 20 N, the action's range.
+- **Range:** 20 N per finger. Holding needs about m·9.81 / (2μ) per finger: 16.4 N for 1 kg at μ = 0.3.
+- **Sensing:** a contact sensor on each finger, filtered to the ball. The policy observes both normal
+  forces divided by 20 N (policy observation 36 → 38 values).
+  Separate sensors because one filtered sensor over both fingers needs one filter entry per body.
+- **Finger pads:** the Franka USD's finger collision shape is a convex hull of the finger whose inner face
+  is 2.5 mm narrower at the tip than at the base. A box pad (18 × 5 × 48 mm) on each finger stands 1 mm
+  proud of that face, so the ball touches a flat, parallel face. Added by a spawn function before the
+  envs are cloned (`spawn_franka_with_pads`). The finger friction event now covers 4 shapes, all at 1.5.
+- **Robot gravity off:** with gravity and the stock arm gains (stiffness 80) the hand sagged about 15 cm
+  under a zero action. Isaac Lab's `FRANKA_PANDA_HIGH_PD_CFG` does the same; the real Franka compensates
+  gravity. This changes the arm's dynamics against the stock task; the arm action itself is unchanged.
+
+Check on a Modal L4 (`modal_apps/grip_check.py`, 512 envs, commands 0.4–20 N per finger). The arm is in
+the Franka "ready" pose, gripper pointing straight down. A ball whose weight is cancelled is squeezed for
+0.6 s, then released and held for 1.8 s: still for the first third, then with joint 2 stepped by 0.3 rad.
+
+| Check | Result |
+|---|---|
+| Measured vs commanded force: correlation; ratio p10 / median / p90 | 0.9995; 0.987 / 0.997 / 1.002 |
+| Mean measured force rises over all 64 bins of 8 commands | yes |
+| Chatter (relative std over 0.2 s, median) / left-right force difference (median) | 0.02% / 0.5% |
+| Policy force observation vs sensor | 2e-6 N |
+| Balls held: arm still / after arm motion | 92% / 87% |
+| Held vs friction prediction (force ≥ m·9.81 / 2μ) | agrees for 88% of envs |
+| Policy observation spread across envs (`ball_lift_check.py`, 30 steps) | 6e-8 |
+
+Held fraction by measured force over predicted need: below 0.5: 8% (40 envs); 0.5–0.8: 59% (37);
+0.8–1.0: 100% (21); 1.0–1.25: 90% (20); 1.25–2: 99% (70); above 2: 97% (324). The sim holds a little
+more than Coulomb friction predicts: the threshold sits near 0.6–0.8 of m·9.81 / 2μ. Stage B's
+force thresholds should use the measured threshold, not the formula. The few drops at high margin
+come during the arm step (about 1 cm shifts, at the threshold).
+
+Found along the way:
+
+- **Gripper tilt:** at the lift task's default arm pose the fingers point about 45° from vertical.
+  A ball squeezed there drifted across the 21 mm wide fingers and slid off their edge (6–13% held). The
+  check therefore uses the ready pose; the env's default pose is unchanged, since the policy sets the
+  orientation. The pads alone did not fix it; pointing down did.
+- **Sideways drift:** the two fingers are independent joints with equal force, so the fingers and ball
+  together can slide sideways until one finger reaches its open limit (62% of envs). Grip force and
+  holding are unaffected: that finger's force then comes from its joint limit. The real Franka couples
+  its fingers. Revisit only if it hurts lifting.
+- **Smallest command:** at 0.4 N the fingers closed past the ball (no contact). Commands below about
+  1 N per finger do not catch a ball reliably.
+

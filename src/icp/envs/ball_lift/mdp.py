@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING
 
 import torch
 from isaaclab.assets import RigidObject
+from isaaclab.envs.mdp.actions.actions_cfg import JointEffortActionCfg
+from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
+from isaaclab.sensors import ContactSensor
+from isaaclab.sim.spawners.from_files.from_files import _spawn_from_usd_file
+from isaaclab.sim.utils import clone
+from isaaclab.utils import configclass
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from .hidden import FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
 
@@ -57,3 +64,52 @@ class apply_hidden_props(ManagerTermBase):
 def hidden_props(env: ManagerBasedRLEnv) -> torch.Tensor:
   """Privileged observation: the env's hidden [mass, friction, fragile], shape (num_envs, 3)."""
   return env.hidden_props
+
+
+def finger_contact_force(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], scale: float) -> torch.Tensor:
+  """Policy observation: measured finger-ball normal force per finger, times scale. Shape (num_envs, 2)."""
+  sensors: list[ContactSensor] = [env.scene.sensors[n] for n in sensor_names]
+  return torch.stack([s.data.force_matrix_w[:, 0, 0].norm(dim=-1) for s in sensors], dim=-1) * scale
+
+
+class GripForceAction(JointEffortAction):
+  """One action in [-1, 1] for both fingers: each finger joint gets effort = action * scale.
+
+  A single grip force keeps the two finger forces equal.
+  """
+
+  @property
+  def action_dim(self) -> int:
+    return 1
+
+  def process_actions(self, actions: torch.Tensor) -> None:
+    self._raw_actions[:] = actions
+    self._processed_actions = actions.clamp(-1.0, 1.0).expand(-1, self._num_joints) * self._scale
+
+
+@configclass
+class GripForceActionCfg(JointEffortActionCfg):
+  class_type: type = GripForceAction
+
+
+# Flat finger pads, in each finger's body frame (z runs from the finger base to its tip at 0.054 m).
+# The stock collision shape is a convex hull of the finger whose inner face is 2.5 mm narrower at the
+# tip than at the base, and a taper squeezes a ball towards the wider end. Each pad stands 1 mm proud
+# of the hull's inner face (y = 0), so the ball only touches a flat, parallel face.
+PAD_SIZE = (0.018, 0.005, 0.048)
+PAD_CENTER_Z = 0.029
+
+
+@clone
+def spawn_franka_with_pads(prim_path: str, cfg, translation=None, orientation=None, **kwargs) -> Usd.Prim:
+  """Spawn the Franka from its USD file and add a box collider pad to each finger (before cloning)."""
+  prim = _spawn_from_usd_file(prim_path, cfg.usd_path, cfg, translation, orientation)
+  stage = prim.GetStage()
+  for side, sign in (("left", 1.0), ("right", -1.0)):  # inner face: -y on the left finger, +y on the right
+    pad = UsdGeom.Cube.Define(stage, f"{prim_path}/panda_{side}finger/pad")
+    pad.CreateSizeAttr(1.0)
+    pad.AddTranslateOp().Set(Gf.Vec3d(0.0, sign * (PAD_SIZE[1] / 2 - 0.001), PAD_CENTER_Z))
+    pad.AddScaleOp().Set(Gf.Vec3f(*PAD_SIZE))
+    pad.CreatePurposeAttr(UsdGeom.Tokens.guide)
+    UsdPhysics.CollisionAPI.Apply(pad.GetPrim())
+  return prim

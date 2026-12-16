@@ -72,7 +72,9 @@ Main metric: success against attempt number, at fixed weights.
 ## Design defaults (agreed 2026-12-16)
 
 1. After a slip or break, the next attempt uses the same ball (same hidden properties, fresh copy).
-2. Fixed number of attempts per episode, N = 4; random N is a later ablation.
+2. An episode is up to N = 4 attempts at the same ball and **ends at the first success**
+   (revised 2026-12-16: with summed attempts, LAT-56 showed the probe decision equals the
+   single-attempt one, so failing to learn never competes with probing). Random N is a later ablation.
 3. Probing costs time: a tunable per-step penalty and a time limit per attempt. The analytical
    model counts a heft as its duration times the penalty.
 4. Between attempts the policy sees the previous reward and an attempt-boundary flag only (RL²),
@@ -87,3 +89,6 @@ Main metric: success against attempt number, at fixed weights.
 12. G4: mass-sensitive if rotations at 0.5× or 2× fall below half the 1× value, or drops rise
     clearly above baseline; run both published checkpoints.
 13. A G1 retest, if needed, is a follow-up ticket.
+14. The policy observes the measured contact force on each finger (agreed 2026-12-16): a gentle
+    lift must feel different for heavy and fragile balls, or probing cannot help. This is sensing,
+    not a leak of the hidden properties.

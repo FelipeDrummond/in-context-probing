@@ -24,6 +24,7 @@ def main() -> None:
   p.add_argument("--num-episodes", type=int, default=4096)
   p.add_argument("--prop-seed", type=int, default=1234)
   p.add_argument("--out", required=True)
+  p.add_argument("--grip-max", type=float, default=None, help="as in training")
   args = p.parse_args()
 
   from isaaclab.app import AppLauncher
@@ -42,10 +43,14 @@ def main() -> None:
   task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_episodes)
   env_cfg.seed = args.prop_seed
-  env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg))  # resets: properties sampled here
+  if args.grip_max is not None:
+    env_cfg.actions.gripper_action.scale = -args.grip_max
+  agent = runner_cfg(args.variant, 0, 0)
+  # Same action clipping as in training.
+  env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg), clip_actions=agent.clip_actions)  # resets: properties sampled here
   u = env.unwrapped
   props = u.hidden_props.clone()
-  runner = OnPolicyRunner(env, runner_cfg(args.variant, 0, 0).to_dict(), log_dir=None, device="cuda:0")
+  runner = OnPolicyRunner(env, agent.to_dict(), log_dir=None, device="cuda:0")
   runner.load(args.checkpoint)
   policy = runner.get_inference_policy(device="cuda:0")
 

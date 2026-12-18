@@ -11,12 +11,18 @@ import time
 
 def main() -> None:
   p = argparse.ArgumentParser()
-  p.add_argument("--stage", choices=["A", "B"], required=True)
+  p.add_argument("--stage", choices=["A", "B", "R0", "R1", "R1a", "R1b", "R2", "R3", "R2c", "R3c"], required=True,
+                 help="A/B: ball-lift stages; R0-R3: bisection rungs (icp.envs.ball_lift.bisect_cfg)")
   p.add_argument("--variant", choices=["robust", "oracle"], required=True)
   p.add_argument("--seed", type=int, required=True)
   p.add_argument("--max-iterations", type=int, required=True)
   p.add_argument("--num-envs", type=int, default=4096)
   p.add_argument("--log-dir", required=True)
+  p.add_argument("--failure-cost", type=float, default=None,
+                 help="override every failure cost (units of the success bonus)")
+  p.add_argument("--grip-max", type=float, default=None,
+                 help="grip command range in N (action +-1); the force observation keeps its scale")
+  p.add_argument("--init-from", default=None, help="checkpoint to start from (weights only)")
   args = p.parse_args()
 
   from isaaclab.app import AppLauncher
@@ -31,15 +37,26 @@ def main() -> None:
   import icp.tasks  # noqa: F401
   from icp.agents import runner_cfg
 
-  task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
+  task = f"ICP-Bisect-{args.stage}-v0" if args.stage.startswith("R") else f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_envs)
   env_cfg.seed = args.seed
+  if args.failure_cost is not None:
+    from icp.envs.ball_lift.env_cfg import SUCCESS_BONUS
+
+    step_dt = env_cfg.sim.dt * env_cfg.decimation
+    for term in env_cfg.failure_costs():
+      getattr(env_cfg.rewards, f"{term}_outcome").weight = -args.failure_cost * SUCCESS_BONUS / step_dt
+  if args.grip_max is not None:
+    env_cfg.actions.gripper_action.scale = -args.grip_max  # finger joints close toward 0
   agent = runner_cfg(args.variant, args.seed, args.max_iterations)
-  env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg))
+  env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg), clip_actions=agent.clip_actions)
   with open(os.path.join(args.log_dir, "params.json"), "w") as f:
     json.dump({"args": vars(args), "task": task, "agent": agent.to_dict()}, f, indent=1, default=str)
 
   runner = OnPolicyRunner(env, agent.to_dict(), log_dir=args.log_dir, device="cuda:0")
+  if args.init_from is not None:
+    # Weights and noise std; fresh optimizer. Iteration numbers continue from the checkpoint's.
+    runner.load(args.init_from, load_optimizer=False)
   t0 = time.time()
   runner.learn(num_learning_iterations=agent.max_iterations, init_at_random_ep_len=True)
   runner.save(os.path.join(args.log_dir, "model_final.pt"))

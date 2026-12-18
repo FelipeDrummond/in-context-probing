@@ -74,9 +74,19 @@ def finger_forces(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...]) -> torc
   return torch.stack([s.data.force_matrix_w[:, 0, 0].norm(dim=-1) for s in sensors], dim=-1)
 
 
-def finger_contact_force(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], scale: float) -> torch.Tensor:
-  """Policy observation: measured finger-ball normal force per finger, times scale. Shape (num_envs, 2)."""
-  return finger_forces(env, sensor_names) * scale
+def finger_contact_force(
+  env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], scale: float, clip: float,
+) -> torch.Tensor:
+  """Policy observation: measured finger-ball normal force per finger, times scale, clipped to [0, clip].
+
+  Unclipped, contact spikes (ball wedged against the table) sent the value loss to inf in a pilot.
+  """
+  return (finger_forces(env, sensor_names) * scale).clamp(0.0, clip)
+
+
+def ball_grasped(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float) -> torch.Tensor:
+  """Reward: 1 while both fingers press on the ball with more than contact_force newtons."""
+  return (finger_forces(env, sensor_names) > contact_force).all(dim=-1).float()
 
 
 def ball_break(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], break_force: float) -> torch.Tensor:
@@ -147,10 +157,21 @@ class ball_success(ManagerTermBase):
 
 
 class GripForceAction(JointEffortAction):
-  """One action in [-1, 1] for both fingers: each finger joint gets effort = action * scale.
+  """One action in [-1, 1] for both fingers: each finger joint gets effort = filtered action * scale.
 
-  A single grip force keeps the two finger forces equal.
+  A single grip force keeps the two finger forces equal. The command passes through a first-order
+  low-pass filter (time constant cfg.time_constant, like a slow actuator): PPO's exploration noise is
+  the same in every state, and unfiltered it put force spikes of 20 N or more on every step, so a
+  fragile ball (breaks above 3 N) could never be held. The filter resets to 0 (no force) at reset.
   """
+
+  cfg: "GripForceActionCfg"
+
+  def __init__(self, cfg: "GripForceActionCfg", env) -> None:
+    super().__init__(cfg, env)
+    assert cfg.time_constant >= 0
+    self._alpha = 1.0 if cfg.time_constant == 0 else min(1.0, env.step_dt / cfg.time_constant)
+    self._filtered = torch.zeros(self.num_envs, 1, device=self.device)
 
   @property
   def action_dim(self) -> int:
@@ -158,12 +179,18 @@ class GripForceAction(JointEffortAction):
 
   def process_actions(self, actions: torch.Tensor) -> None:
     self._raw_actions[:] = actions
-    self._processed_actions = actions.clamp(-1.0, 1.0).expand(-1, self._num_joints) * self._scale
+    self._filtered += self._alpha * (actions.clamp(-1.0, 1.0) - self._filtered)
+    self._processed_actions = self._filtered.expand(-1, self._num_joints) * self._scale
+
+  def reset(self, env_ids: Sequence[int] | None = None) -> None:
+    super().reset(env_ids)
+    self._filtered[slice(None) if env_ids is None else env_ids] = 0.0
 
 
 @configclass
 class GripForceActionCfg(JointEffortActionCfg):
   class_type: type = GripForceAction
+  time_constant: float = 0.0  # s; 0 = no filter
 
 
 # Flat finger pads, in each finger's body frame (z runs from the finger base to its tip at 0.054 m).

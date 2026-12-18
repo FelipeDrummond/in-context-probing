@@ -27,6 +27,8 @@ def evaluate(run_name: str, checkpoint: str, num_episodes: int, prop_seed: int) 
   cmd = ["python", "-m", "icp.evaluate", "--checkpoint", str(run / checkpoint), "--stage", params["stage"],
          "--variant", params["variant"], "--num-episodes", str(num_episodes), "--prop-seed", str(prop_seed),
          "--out", str(out)]
+  if params.get("grip_max") is not None:  # runs from before the option have no key
+    cmd += ["--grip-max", str(params["grip_max"])]
   proc = subprocess.run(cmd, capture_output=True, text=True)
   if proc.returncode != 0 or not out.exists():
     raise RuntimeError(f"evaluation failed ({proc.returncode}):\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}")

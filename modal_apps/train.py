@@ -20,7 +20,9 @@ volume = modal.Volume.from_name("icp-data", create_if_missing=True)
 
 
 @app.function(gpu="L4", timeout=8 * 3600, volumes={"/data": volume})
-def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: int, num_envs: int) -> dict:
+def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: int, num_envs: int,
+          failure_cost: float | None = None, init_from: str | None = None,
+          grip_max: float | None = None) -> dict:
   import subprocess
 
   out = Path("/data/runs") / run_name
@@ -28,6 +30,14 @@ def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: in
   out.mkdir(parents=True)
   cmd = ["python", "-m", "icp.train", "--stage", stage, "--variant", variant, "--seed", str(seed),
          "--max-iterations", str(max_iterations), "--num-envs", str(num_envs), "--log-dir", str(out)]
+  if failure_cost is not None:
+    cmd += ["--failure-cost", str(failure_cost)]
+  if grip_max is not None:
+    cmd += ["--grip-max", str(grip_max)]
+  if init_from is not None:
+    ckpt = Path("/data/runs") / init_from / "model_final.pt"
+    assert ckpt.exists(), f"{ckpt} missing"
+    cmd += ["--init-from", str(ckpt)]
   (out / "cmd.txt").write_text(" ".join(cmd) + "\n")
   t0 = time.time()
   with open(out / "train.log", "w") as log:
@@ -38,7 +48,9 @@ def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: in
       if time.time() - last_commit > 600:
         volume.commit()
         last_commit = time.time()
-  res = {"run_name": run_name, "returncode": proc.returncode, "wall_s": round(time.time() - t0)}
+  # Isaac Sim can exit 0 after a Python exception, so success means the final model exists.
+  ok = proc.returncode == 0 and (out / "model_final.pt").exists()
+  res = {"run_name": run_name, "ok": ok, "returncode": proc.returncode, "wall_s": round(time.time() - t0)}
   (out / "done.txt").write_text(f"{res}\n")
   volume.commit()
   return res
@@ -46,12 +58,23 @@ def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: in
 
 @app.local_entrypoint()
 def main(tag: str, runs: str, max_iterations: int = 1500, num_envs: int = 4096, wait: bool = False):
-  """Without --detach the app stops when this returns, so use --detach, or --wait for short runs."""
+  """Without --detach the app stops when this returns, so use --detach, or --wait for short runs.
+
+  A run is stage:variant:seed, then optional key=value options:
+    cf=<cost>    override every failure cost (name gets _cf<cost>)
+    init=<run>   start from that run's model_final.pt (name gets _ws)
+    gmax=<N>     grip command range in newtons (name gets _g<N>)
+  """
   calls = []
   for spec in runs.split(","):
-    stage, variant, seed = spec.split(":")
-    name = f"{tag}_{stage}_{variant}_s{seed}"
-    calls.append(train.spawn(name, stage, variant, int(seed), max_iterations, num_envs))
+    stage, variant, seed, *rest = spec.split(":")
+    opts = dict(o.split("=", 1) for o in rest)
+    assert set(opts) <= {"cf", "init", "gmax"}, f"unknown options in {spec}"
+    name = f"{tag}_{stage}_{variant}_s{seed}" + (f"_cf{opts['cf']}" if "cf" in opts else "") + (
+      "_ws" if "init" in opts else "") + (f"_g{opts['gmax']}" if "gmax" in opts else "")
+    cost = float(opts["cf"]) if "cf" in opts else None
+    calls.append(train.spawn(name, stage, variant, int(seed), max_iterations, num_envs, cost, opts.get("init"),
+                             float(opts["gmax"]) if "gmax" in opts else None))
     print(f"spawned {name}: {calls[-1].object_id}")
   if wait:
     for c in calls:

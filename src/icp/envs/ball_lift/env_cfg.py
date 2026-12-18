@@ -10,6 +10,8 @@ on both finger joints with no position stiffness. Each finger gets a flat collis
 has no gravity (as with the real Franka's gravity compensation). See docs/decisions.md.
 """
 
+import copy
+
 import isaaclab.envs.mdp as isaaclab_mdp
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
@@ -39,11 +41,14 @@ FINGER_FRICTION = 1.5
 # Holding a ball of mass m with friction mu needs about m * 9.81 / (2 * mu) N per finger
 # (1 kg at mu = 0.3: 16.4 N), so 20 N covers Stage A.
 GRIP_FORCE_MAX = 20.0
+# Low-pass filter on the grip command (s), see mdp.GripForceAction. 0.2 s cuts step-to-step noise
+# about 4x (sqrt(a / (2 - a)), a = 0.02 / 0.2) and a full squeeze still builds in about 0.5 s.
+GRIP_TIME_CONSTANT = 0.2
 # Stiffness 0 so the command is a force, not a position; implicit damping only slows the fingers
 # (free closing speed about force / damping, so 2 m/s at full force).
 FINGER_DAMPING = 10.0
 # Franka "ready" pose, gripper pointing straight down (the lift task's default pose tilts it ~45 deg).
-# Used by the scripted checks; the env's own default pose is the stock one.
+# The env's default (start) pose; the arm action is relative to it.
 FRANKA_READY_POSE = {
   "panda_joint1": 0.0, "panda_joint2": -0.785, "panda_joint3": 0.0, "panda_joint4": -2.356,
   "panda_joint5": 0.0, "panda_joint6": 1.571, "panda_joint7": 0.785,
@@ -63,6 +68,7 @@ DROP_HEIGHT = 0.04  # m
 SUCCESS_HEIGHT = 0.15  # m above the env origin
 SUCCESS_HOLD_S = 0.5
 SUCCESS_BONUS = 50.0
+GRASP_REWARD = 4.0  # per second with both fingers on the ball
 
 
 @configclass
@@ -83,6 +89,10 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
     super().__post_init__()
     self.scene.robot = FRANKA_PANDA_CFG.replace(
       prim_path="{ENV_REGEX_NS}/Robot",
+      # Start with the gripper pointing down: from the stock pose (tilted ~45 deg) a squeezed ball slides
+      # off the fingers, and in the first pilots 7 of 8 runs never found a lift.
+      init_state=FRANKA_PANDA_CFG.init_state.replace(
+        joint_pos={**FRANKA_PANDA_CFG.init_state.joint_pos, **FRANKA_READY_POSE}),
       # No gravity on the robot, as in Isaac Lab's FRANKA_PANDA_HIGH_PD_CFG and like the real Franka's
       # gravity compensation: with gravity and the stock gains (stiffness 80) the hand sagged about
       # 15 cm under a zero action.
@@ -105,10 +115,11 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
       ))
     self.actions.gripper_action = mdp.GripForceActionCfg(
       asset_name="robot", joint_names=["panda_finger.*"], scale=-GRIP_FORCE_MAX,  # finger joints close toward 0
+      time_constant=GRIP_TIME_CONSTANT,
     )
     self.observations.policy.finger_force = ObsTerm(
       func=mdp.finger_contact_force,
-      params={"sensor_names": ("left_finger_contact", "right_finger_contact"), "scale": 1.0 / GRIP_FORCE_MAX},
+      params={"sensor_names": FINGER_SENSORS, "scale": 1.0 / GRIP_FORCE_MAX, "clip": 2.0},
     )
     self.scene.object = RigidObjectCfg(
       prim_path="{ENV_REGEX_NS}/Object",
@@ -157,6 +168,16 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
       func=mdp.ball_success,
       params={**sensors, "contact_force": CONTACT_FORCE, "height": SUCCESS_HEIGHT,
               "hold_steps": round(SUCCESS_HOLD_S / step_dt)},
+    )
+    # The stock reaching term (tanh kernel, std 0.1 m) is ~0 beyond 25 cm, and the hand starts ~45 cm from
+    # the ball: in failed pilot runs it stayed at 1e-4 and whether a run found the ball was luck. Same
+    # term with a 0.3 m kernel, so moving toward the ball pays from the first step.
+    self.rewards.reaching_object_coarse = copy.deepcopy(self.rewards.reaching_object)
+    self.rewards.reaching_object_coarse.params["std"] = 0.3
+    # Shaping between reaching and lifting: with force control, random actions rarely hold a grip, and
+    # pilot runs plateaued hovering over the ball. Per second gripped (lifting earns 15 per second).
+    self.rewards.grasp = RewTerm(
+      func=mdp.ball_grasped, params={**sensors, "contact_force": CONTACT_FORCE}, weight=GRASP_REWARD,
     )
     # One-off rewards on these terminations, in episode-reward units: the reward manager multiplies by
     # the step dt. For scale, holding the ball lifted earns 15 per second.

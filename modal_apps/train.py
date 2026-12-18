@@ -22,7 +22,7 @@ volume = modal.Volume.from_name("icp-data", create_if_missing=True)
 @app.function(gpu="L4", timeout=8 * 3600, volumes={"/data": volume})
 def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: int, num_envs: int,
           failure_cost: float | None = None, init_from: str | None = None,
-          grip_max: float | None = None) -> dict:
+          grip_max: float | None = None, attempts: int = 1, policy: str = "mlp") -> dict:
   import subprocess
 
   out = Path("/data/runs") / run_name
@@ -34,6 +34,7 @@ def train(run_name: str, stage: str, variant: str, seed: int, max_iterations: in
     cmd += ["--failure-cost", str(failure_cost)]
   if grip_max is not None:
     cmd += ["--grip-max", str(grip_max)]
+  cmd += ["--attempts", str(attempts), "--policy", policy]
   if init_from is not None:
     ckpt = Path("/data/runs") / init_from / "model_final.pt"
     assert ckpt.exists(), f"{ckpt} missing"
@@ -64,17 +65,21 @@ def main(tag: str, runs: str, max_iterations: int = 1500, num_envs: int = 4096, 
     cf=<cost>    override every failure cost (name gets _cf<cost>)
     init=<run>   start from that run's model_final.pt (name gets _ws)
     gmax=<N>     grip command range in newtons (name gets _g<N>)
+    att=<N>      attempts per episode (name gets _att<N>)
+    pol=lstm     recurrent policy (name gets _lstm)
   """
   calls = []
   for spec in runs.split(","):
     stage, variant, seed, *rest = spec.split(":")
     opts = dict(o.split("=", 1) for o in rest)
-    assert set(opts) <= {"cf", "init", "gmax"}, f"unknown options in {spec}"
+    assert set(opts) <= {"cf", "init", "gmax", "att", "pol"}, f"unknown options in {spec}"
     name = f"{tag}_{stage}_{variant}_s{seed}" + (f"_cf{opts['cf']}" if "cf" in opts else "") + (
-      "_ws" if "init" in opts else "") + (f"_g{opts['gmax']}" if "gmax" in opts else "")
+      "_ws" if "init" in opts else "") + (f"_g{opts['gmax']}" if "gmax" in opts else "") + (
+      f"_att{opts['att']}" if "att" in opts else "") + (f"_{opts['pol']}" if "pol" in opts else "")
     cost = float(opts["cf"]) if "cf" in opts else None
     calls.append(train.spawn(name, stage, variant, int(seed), max_iterations, num_envs, cost, opts.get("init"),
-                             float(opts["gmax"]) if "gmax" in opts else None))
+                             float(opts["gmax"]) if "gmax" in opts else None, int(opts.get("att", 1)),
+                             opts.get("pol", "mlp")))
     print(f"spawned {name}: {calls[-1].object_id}")
   if wait:
     for c in calls:

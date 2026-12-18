@@ -8,6 +8,7 @@ N_ENVS, N_ATTEMPTS, SCALE = 64, 4, 0.1
 class _Terms:
   def __init__(self, n):
     self.dones = {k: torch.zeros(n, dtype=torch.bool) for k in OUTCOMES}
+    self.active_terms = list(OUTCOMES)
 
   def get_term(self, name):
     return self.dones[name]

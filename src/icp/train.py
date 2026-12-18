@@ -9,6 +9,14 @@ import os
 import time
 
 
+def success_bonus(stage: str) -> float:
+  if stage == "H":
+    from icp.envs.heft_lift.env_cfg import SUCCESS_BONUS
+  else:
+    from icp.envs.ball_lift.env_cfg import SUCCESS_BONUS
+  return SUCCESS_BONUS
+
+
 def main() -> None:
   p = argparse.ArgumentParser()
   p.add_argument("--stage", choices=["A", "B", "H"], required=True)
@@ -22,6 +30,9 @@ def main() -> None:
   p.add_argument("--grip-max", type=float, default=None,
                  help="grip command range in N (action +-1); the force observation keeps its scale")
   p.add_argument("--init-from", default=None, help="checkpoint to start from (weights only)")
+  p.add_argument("--attempts", type=int, default=1,
+                 help="attempts per episode at the same hidden properties (icp.attempts); 1 = plain episodes")
+  p.add_argument("--policy", choices=["mlp", "lstm"], default="mlp")
   args = p.parse_args()
 
   from isaaclab.app import AppLauncher
@@ -35,6 +46,7 @@ def main() -> None:
 
   import icp.tasks  # noqa: F401
   from icp.agents import runner_cfg
+  from icp.attempts import MultiAttemptVecEnv
 
   task = "ICP-HeftLift-Franka-v0" if args.stage == "H" else f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_envs)
@@ -47,11 +59,15 @@ def main() -> None:
       getattr(env_cfg.rewards, f"{term}_outcome").weight = -args.failure_cost * SUCCESS_BONUS / step_dt
   if args.grip_max is not None:
     env_cfg.actions.gripper_action.scale = -args.grip_max  # finger joints close toward 0
-  agent = runner_cfg(args.variant, args.seed, args.max_iterations)
+  agent = runner_cfg(args.variant, args.seed, args.max_iterations, args.policy)
   from icp.envs.ball_lift.env_cfg import PPO_STEPS_PER_ITER
 
   assert agent.num_steps_per_env == PPO_STEPS_PER_ITER, "the failure-cost ramp is set in PPO iterations"
+  if args.attempts > 1:
+    env_cfg.events.hidden_props.params["attempts_per_episode"] = args.attempts
   env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg), clip_actions=agent.clip_actions)
+  if args.attempts > 1:
+    env = MultiAttemptVecEnv(env, reward_scale=1.0 / success_bonus(args.stage))
   with open(os.path.join(args.log_dir, "params.json"), "w") as f:
     json.dump({"args": vars(args), "task": task, "agent": agent.to_dict()}, f, indent=1, default=str)
 

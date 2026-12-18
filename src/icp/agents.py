@@ -15,8 +15,13 @@ VARIANT_OBS_GROUPS: dict[str, dict[str, list[str]]] = {
 }
 
 
-def runner_cfg(variant: str, seed: int, max_iterations: int):
-  """rsl_rl OnPolicyRunner config (Isaac Lab configclass). Import inside Isaac Sim only."""
+def runner_cfg(variant: str, seed: int, max_iterations: int, policy: str = "mlp"):
+  """rsl_rl OnPolicyRunner config (Isaac Lab configclass). Import inside Isaac Sim only.
+
+  policy "lstm": the same MLP heads behind a 1-layer LSTM (256) for actor and critic, rsl_rl's
+  ActorCriticRecurrent. Its hidden state resets only where the learner sees done.
+  """
+  from isaaclab_rl.rsl_rl import RslRlPpoActorCriticRecurrentCfg
   from isaaclab_tasks.manager_based.manipulation.lift.config.franka.agents.rsl_rl_ppo_cfg import LiftCubePPORunnerCfg
 
   cfg = LiftCubePPORunnerCfg()
@@ -25,4 +30,14 @@ def runner_cfg(variant: str, seed: int, max_iterations: int):
   cfg.experiment_name = "ball_lift"
   cfg.obs_groups = VARIANT_OBS_GROUPS[variant]
   cfg.clip_actions = CLIP_ACTIONS
+  if policy == "lstm":
+    mlp = cfg.policy
+    cfg.policy = RslRlPpoActorCriticRecurrentCfg(
+      init_noise_std=mlp.init_noise_std, actor_obs_normalization=mlp.actor_obs_normalization,
+      critic_obs_normalization=mlp.critic_obs_normalization, actor_hidden_dims=mlp.actor_hidden_dims,
+      critic_hidden_dims=mlp.critic_hidden_dims, activation=mlp.activation,
+      rnn_type="lstm", rnn_hidden_dim=256, rnn_num_layers=1,
+    )
+  else:
+    assert policy == "mlp", policy
   return cfg

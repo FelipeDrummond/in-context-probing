@@ -68,8 +68,11 @@ class MultiAttemptVecEnv:
     self.prev_return = torch.zeros(self.num_envs, device=self.device)
     self.flag = torch.zeros(self.num_envs, device=self.device)
     self.acc = torch.zeros(self.num_envs, device=self.device)
+    # Outcome terminations this env has (heft-lift has no ball_break), in OUTCOMES order; first wins.
+    self.outcomes = [o for o in OUTCOMES if o in self.unwrapped.termination_manager.active_terms]
+    assert self.outcomes[0] == "success", self.outcomes
     n = self.tracker.n_max
-    self.counts = torch.zeros(n, len(OUTCOMES), device=self.device)  # decayed counts [attempt, outcome]
+    self.counts = torch.zeros(n, len(self.outcomes), device=self.device)  # decayed counts [attempt, outcome]
 
   @property
   def episode_length_buf(self) -> torch.Tensor:
@@ -102,8 +105,8 @@ class MultiAttemptVecEnv:
     # outcome of each finished attempt, by attempt index
     tm = self.unwrapped.termination_manager
     outcome = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
-    for k in reversed(range(len(OUTCOMES))):  # first listed wins
-      outcome = torch.where(att_end & tm.get_term(OUTCOMES[k]), k, outcome)
+    for k in reversed(range(len(self.outcomes))):  # first listed wins
+      outcome = torch.where(att_end & tm.get_term(self.outcomes[k]), k, outcome)
     self.counts *= self.log_decay
     idx = att_end & (outcome >= 0)
     self.counts.index_put_((t.ended_index[idx], outcome[idx]), torch.ones(int(idx.sum()), device=self.device),

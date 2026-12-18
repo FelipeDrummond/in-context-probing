@@ -11,8 +11,7 @@ import time
 
 def main() -> None:
   p = argparse.ArgumentParser()
-  p.add_argument("--stage", choices=["A", "B", "R0", "R1", "R1a", "R1b", "R2", "R3", "R2c", "R3c"], required=True,
-                 help="A/B: ball-lift stages; R0-R3: bisection rungs (icp.envs.ball_lift.bisect_cfg)")
+  p.add_argument("--stage", choices=["A", "B"], required=True)
   p.add_argument("--variant", choices=["robust", "oracle"], required=True)
   p.add_argument("--seed", type=int, required=True)
   p.add_argument("--max-iterations", type=int, required=True)
@@ -37,7 +36,7 @@ def main() -> None:
   import icp.tasks  # noqa: F401
   from icp.agents import runner_cfg
 
-  task = f"ICP-Bisect-{args.stage}-v0" if args.stage.startswith("R") else f"ICP-BallLift-Franka-Stage{args.stage}-v0"
+  task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_envs)
   env_cfg.seed = args.seed
   if args.failure_cost is not None:

@@ -24,8 +24,9 @@ class StageBCfg:
   fragile_mass: float = 0.1  # kg
   friction: float = 0.8
   p_fragile: float = 0.5
-  # A fragile ball breaks when either finger's normal force exceeds this (N). Below the heavy ball's
-  # holding force, so no single grip force both holds a heavy ball and spares a fragile one.
+  # A fragile object breaks when either finger's normal force exceeds this (N). Scripted check on the
+  # cube (modal_apps/slip_break_check.py, 2026-12-17): fragile held 100% at 1-3 N and broke 100% above
+  # 3 N; heavy slipped 100% below 8 N and held 100% at 10 N or more. No single grip force does both.
   break_force: float = 3.0
 
 

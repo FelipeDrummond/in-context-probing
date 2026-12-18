@@ -44,6 +44,9 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
   task = f"ICP-BallLift-Franka-Stage{stage}-v0"
   cfg = parse_env_cfg(task, device="cuda:0", num_envs=num_envs)
   cfg.scene.robot.init_state.joint_pos.update(FRANKA_READY_POSE)
+  # The env's robot has gravity on (stock); its hand sags under the stock gains while a script holds
+  # still. The grip physics is the same without it, so the scripted check turns it off.
+  cfg.scene.robot.spawn.rigid_props.disable_gravity = True
   cfg.episode_length_s = 20.0  # the script, not the time limit, ends the run
   cfg.terminations.success.params["height"] = 100.0  # the ball starts in the air here; test slip/break only
   env = gym.make(task, cfg=cfg)
@@ -58,6 +61,11 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
   jac_idx = hand - 1  # fixed base: the Jacobian has no row for the root body
   h = u.hidden_props.clone()  # resets after a termination resample it; keep the values of the run
   dt = u.step_dt
+
+  # Resting height of the object's centre above the env origin (the slip and lift thresholds use it).
+  for _ in range(25):
+    env.step(torch.zeros(num_envs, env.action_space.shape[-1], device=dev))
+  rest_height = (ball.data.root_pos_w[:, 2] - u.scene.env_origins[:, 2]).median().item()
 
   g = torch.linspace(g_min, 1.0, num_envs, device=dev)
   act = torch.zeros(num_envs, env.action_space.shape[-1], device=dev)
@@ -121,14 +129,16 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
     n = int(mask.sum())
     if n == 0:
       return {"n": 0}
-    out = {"n": n, "held": round((none & mask).float().sum().item() / n, 3)}
+    # held: no termination and the object still within 2 cm of the fingertip point
+    out = {"n": n, "held": round((none & ~missed & mask).float().sum().item() / n, 3),
+           "missed_slip": round((missed & mask).float().sum().item() / n, 3)}
     for k, name in enumerate(terms):
       out[name] = round(((first_term == k) & mask).float().sum().item() / n, 3)
     return out
 
   height_end = ball.data.root_pos_w[:, 2] - u.scene.env_origins[:, 2]
   f_end = finger_forces(u, FINGER_SENSORS)
-  r = {"stage": stage, "terms": terms, "missed_slips": int(missed.sum()), "num_envs": num_envs,
+  r = {"stage": stage, "rest_height_m": round(rest_height, 4), "terms": terms, "missed_slips": int(missed.sum()), "num_envs": num_envs,
        "missed_detail": [
          {"cmd_N": round(cmd[i].item(), 2), "mass": round(h[i, MASS].item(), 3), "mu": round(h[i, FRICTION].item(), 3),
           "rel_end_m": round(rel_end[i].item(), 4), "height_end_m": round(height_end[i].item(), 4),

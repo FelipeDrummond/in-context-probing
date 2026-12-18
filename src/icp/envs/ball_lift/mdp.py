@@ -10,10 +10,7 @@ from isaaclab.envs.mdp.actions.actions_cfg import JointEffortActionCfg
 from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg, TerminationTermCfg
 from isaaclab.sensors import ContactSensor
-from isaaclab.sim.spawners.from_files.from_files import _spawn_from_usd_file
-from isaaclab.sim.utils import clone
 from isaaclab.utils import configclass
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from .hidden import FRAGILE, FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
 
@@ -84,11 +81,6 @@ def finger_contact_force(
   return (finger_forces(env, sensor_names) * scale).clamp(0.0, clip)
 
 
-def ball_grasped(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float) -> torch.Tensor:
-  """Reward: 1 while both fingers press on the ball with more than contact_force newtons."""
-  return (finger_forces(env, sensor_names) > contact_force).all(dim=-1).float()
-
-
 def ball_break(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], break_force: float) -> torch.Tensor:
   """Termination: a fragile ball squeezed by either finger with more than break_force newtons.
 
@@ -157,21 +149,10 @@ class ball_success(ManagerTermBase):
 
 
 class GripForceAction(JointEffortAction):
-  """One action in [-1, 1] for both fingers: each finger joint gets effort = filtered action * scale.
+  """One action in [-1, 1] for both fingers: each finger joint gets effort = action * scale.
 
-  A single grip force keeps the two finger forces equal. The command passes through a first-order
-  low-pass filter (time constant cfg.time_constant, like a slow actuator): PPO's exploration noise is
-  the same in every state, and unfiltered it put force spikes of 20 N or more on every step, so a
-  fragile ball (breaks above 3 N) could never be held. The filter resets to 0 (no force) at reset.
+  A single grip force keeps the two finger forces equal.
   """
-
-  cfg: "GripForceActionCfg"
-
-  def __init__(self, cfg: "GripForceActionCfg", env) -> None:
-    super().__init__(cfg, env)
-    assert cfg.time_constant >= 0
-    self._alpha = 1.0 if cfg.time_constant == 0 else min(1.0, env.step_dt / cfg.time_constant)
-    self._filtered = torch.zeros(self.num_envs, 1, device=self.device)
 
   @property
   def action_dim(self) -> int:
@@ -179,38 +160,9 @@ class GripForceAction(JointEffortAction):
 
   def process_actions(self, actions: torch.Tensor) -> None:
     self._raw_actions[:] = actions
-    self._filtered += self._alpha * (actions.clamp(-1.0, 1.0) - self._filtered)
-    self._processed_actions = self._filtered.expand(-1, self._num_joints) * self._scale
-
-  def reset(self, env_ids: Sequence[int] | None = None) -> None:
-    super().reset(env_ids)
-    self._filtered[slice(None) if env_ids is None else env_ids] = 0.0
+    self._processed_actions = actions.clamp(-1.0, 1.0).expand(-1, self._num_joints) * self._scale
 
 
 @configclass
 class GripForceActionCfg(JointEffortActionCfg):
   class_type: type = GripForceAction
-  time_constant: float = 0.0  # s; 0 = no filter
-
-
-# Flat finger pads, in each finger's body frame (z runs from the finger base to its tip at 0.054 m).
-# The stock collision shape is a convex hull of the finger whose inner face is 2.5 mm narrower at the
-# tip than at the base, and a taper squeezes a ball towards the wider end. Each pad stands 1 mm proud
-# of the hull's inner face (y = 0), so the ball only touches a flat, parallel face.
-PAD_SIZE = (0.018, 0.005, 0.048)
-PAD_CENTER_Z = 0.029
-
-
-@clone
-def spawn_franka_with_pads(prim_path: str, cfg, translation=None, orientation=None, **kwargs) -> Usd.Prim:
-  """Spawn the Franka from its USD file and add a box collider pad to each finger (before cloning)."""
-  prim = _spawn_from_usd_file(prim_path, cfg.usd_path, cfg, translation, orientation)
-  stage = prim.GetStage()
-  for side, sign in (("left", 1.0), ("right", -1.0)):  # inner face: -y on the left finger, +y on the right
-    pad = UsdGeom.Cube.Define(stage, f"{prim_path}/panda_{side}finger/pad")
-    pad.CreateSizeAttr(1.0)
-    pad.AddTranslateOp().Set(Gf.Vec3d(0.0, sign * (PAD_SIZE[1] / 2 - 0.001), PAD_CENTER_Z))
-    pad.AddScaleOp().Set(Gf.Vec3f(*PAD_SIZE))
-    pad.CreatePurposeAttr(UsdGeom.Tokens.guide)
-    UsdPhysics.CollisionAPI.Apply(pad.GetPrim())
-  return prim

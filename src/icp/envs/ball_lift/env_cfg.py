@@ -1,13 +1,12 @@
-"""Franka ball-lift env: Isaac Lab's Franka cube-lift task with the cube replaced by a ball whose
-mass, friction and fragility are hidden per env (sampled at every reset).
+"""Franka lift env with hidden object properties: Isaac Lab's Franka cube-lift task whose cube has
+mass, friction and fragility hidden per env (sampled at every reset). Code names still say "ball".
 
 The `policy` observation group is the stock one plus the measured finger-ball normal force on each
 finger; it never sees the hidden properties. The `privileged` group holds them for the oracle and
-RMA-style learners. Every ball looks the same.
+RMA-style learners. Every cube looks the same.
 
 Gripper (LAT-60): the stock binary gripper is replaced by one grip-force action, a feed-forward effort
-on both finger joints with no position stiffness. Each finger gets a flat collision pad, and the robot
-has no gravity (as with the real Franka's gravity compensation). See docs/decisions.md.
+on both finger joints with no position stiffness. The robot is otherwise stock. See docs/decisions.md.
 """
 
 
@@ -44,9 +43,9 @@ FRANKA_READY_POSE = {
   "panda_joint5": 0.0, "panda_joint6": 1.571, "panda_joint7": 0.785,
 }
 FINGER_SENSORS = ("left_finger_contact", "right_finger_contact")
-# Slip (see mdp.ball_slip): grasped = both fingers above CONTACT_FORCE; a grasped ball moving more than
+# Slip (see mdp.ball_outcomes): grasped = both fingers above CONTACT_FORCE; a grasped ball moving more than
 # SLIP_DISTANCE relative to the fingertip point, or a ball grasped above LIFT_HEIGHT falling below
-# DROP_HEIGHT, ends the attempt. The stock task counts a ball as lifted above 0.04 m.
+# DROP_HEIGHT, is a slip event. The stock task counts a ball as lifted above 0.04 m.
 CONTACT_FORCE = 0.2  # N
 SLIP_DISTANCE = 0.02  # m
 LIFT_HEIGHT = 0.06  # m above the env origin; the resting cube's centre is at 0.021 m
@@ -107,31 +106,31 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
     self.curriculum.action_rate = None
     self.curriculum.joint_vel = None
 
-    sensors = {"sensor_names": FINGER_SENSORS}
-    self.terminations.slip = DoneTerm(
-      func=mdp.ball_slip,
-      params={**sensors, "contact_force": CONTACT_FORCE, "slip_distance": SLIP_DISTANCE,
-              "lift_height": LIFT_HEIGHT, "drop_height": DROP_HEIGHT},
-    )
-    self.terminations.ball_break = DoneTerm(
-      func=mdp.ball_break, params={**sensors, "break_force": getattr(self.stage_cfg(), "break_force", float("inf"))},
-    )
+    # Success ends the episode; slips and breaks are recorded as events and do not (see mdp.ball_outcomes).
     step_dt = self.sim.dt * self.decimation
     self.terminations.success = DoneTerm(
-      func=mdp.ball_success,
-      params={**sensors, "contact_force": CONTACT_FORCE, "height": SUCCESS_HEIGHT,
-              "hold_steps": round(SUCCESS_HOLD_S / step_dt)},
+      func=mdp.ball_outcomes,
+      params={"sensor_names": FINGER_SENSORS, "contact_force": CONTACT_FORCE, "slip_distance": SLIP_DISTANCE,
+              "lift_height": LIFT_HEIGHT, "drop_height": DROP_HEIGHT,
+              "break_force": getattr(self.stage_cfg(), "break_force", float("inf")),
+              "height": SUCCESS_HEIGHT, "hold_steps": round(SUCCESS_HOLD_S / step_dt)},
     )
-    # One-off rewards on these terminations, in episode-reward units: the reward manager multiplies by
-    # the step dt. For scale, holding the ball lifted earns 15 per second.
-    outcomes = {"success": SUCCESS_BONUS} | {t: -c * SUCCESS_BONUS for t, c in self.failure_costs().items()}
-    for term, value in outcomes.items():
-      setattr(self.rewards, f"{term}_outcome", RewTerm(
-        func=isaaclab_mdp.is_terminated_term, params={"term_keys": term}, weight=value / step_dt,
+    # A broken ball earns no lift or goal-tracking reward.
+    self.rewards.lifting_object.func = mdp.lifted_if_intact
+    self.rewards.object_goal_tracking.func = mdp.goal_distance_if_intact
+    self.rewards.object_goal_tracking_fine_grained.func = mdp.goal_distance_if_intact
+    # One-off outcome rewards, in episode-reward units: the reward manager multiplies by the step dt. For
+    # scale, holding the ball lifted earns 15 per second. A failure costs c_f per event.
+    self.rewards.success_outcome = RewTerm(
+      func=isaaclab_mdp.is_terminated_term, params={"term_keys": "success"}, weight=SUCCESS_BONUS / step_dt,
+    )
+    for event, c in self.failure_costs().items():
+      setattr(self.rewards, f"{event}_outcome", RewTerm(
+        func=mdp.failure_event, params={"event": f"{event}_event"}, weight=-c * SUCCESS_BONUS / step_dt,
       ))
 
   def failure_costs(self) -> dict[str, float]:
-    """Failure cost per termination, in units of the success bonus (c_f in docs/probe_model.md)."""
+    """Failure cost per event, in units of the success bonus (c_f in docs/probe_model.md)."""
     return {"slip": 0.2}  # Stage A: mild; fragile balls never occur
 
 

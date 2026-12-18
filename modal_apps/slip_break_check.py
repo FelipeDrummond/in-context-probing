@@ -6,7 +6,7 @@ Env i gets a constant grip command spread over [g_min, 1] × 20 N per finger.
      (as if resting on a support) while the fingers close.
   2. Lift: the force is removed and differential IK raises the fingertip point 0.15 m along a cosine
      profile over 0.6 s (peak acceleration about 2 m/s^2), then holds for 0.5 s.
-The env's own termination terms decide the outcome; each env's first termination is recorded.
+The env's termination terms and its slip and break events decide the outcome; each env's first one is recorded.
 Missed slips: envs with no termination whose ball ends more than 2 cm from the fingertip point.
 
   uv run modal run modal_apps/slip_break_check.py
@@ -55,7 +55,7 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
   dev = u.device
   ball, ee, robot = u.scene["object"], u.scene["ee_frame"], u.scene["robot"]
   tm = u.termination_manager
-  terms = [t for t in tm.active_terms]
+  terms = [*tm.active_terms, "slip", "ball_break"]  # slips and breaks are events, not terminations
   arm_ids = robot.find_joints("panda_joint.*")[0]
   hand = robot.find_bodies("panda_hand")[0][0]
   jac_idx = hand - 1  # fixed base: the Jacobian has no row for the root body
@@ -83,7 +83,8 @@ def smoke(stage: str, num_envs: int, g_min: float) -> dict:
     alive = first_term < 0
     peak[alive] = torch.maximum(peak[alive], f[alive])
     for k, name in enumerate(terms):
-      hit = alive & tm.get_term(name)
+      fired = getattr(u, f"{name}_event") if name in ("slip", "ball_break") else tm.get_term(name)
+      hit = alive & fired
       first_term[hit] = k
       first_step[hit] = step
       alive = alive & ~hit

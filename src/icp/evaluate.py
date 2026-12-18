@@ -2,7 +2,8 @@
 
 One episode per env. Hidden properties are sampled at the first reset, before any action, from
 --prop-seed, so every policy and seed sees the same balls. Actions are deterministic (policy mean).
-Writes per-episode outcome, return and hidden properties to --out (JSON).
+Writes per-episode outcome (the termination that ended it), slip and break events, return and hidden
+properties to --out (JSON). Slips and breaks do not end an episode (see mdp.ball_outcomes).
 
   python -m icp.evaluate --checkpoint model_final.pt --stage B --variant oracle --out eval.json
 """
@@ -12,8 +13,8 @@ import hashlib
 import json
 import os
 
-# First matching termination wins: failures before success, time-out last.
-OUTCOMES = ("slip", "ball_break", "object_dropping", "success", "time_out")
+# First matching termination wins: time-out last.
+OUTCOMES = ("object_dropping", "success", "time_out")
 
 
 def main() -> None:
@@ -61,6 +62,8 @@ def main() -> None:
   outcome = torch.full((n,), -1, dtype=torch.long, device="cuda:0")
   ret = torch.zeros(n, device="cuda:0")
   length = torch.zeros(n, dtype=torch.long, device="cuda:0")
+  slips = torch.zeros(n, dtype=torch.long, device="cuda:0")
+  broke = torch.zeros(n, dtype=torch.bool, device="cuda:0")
   obs = env.get_observations()
   with torch.inference_mode():
     for _ in range(int(u.max_episode_length) + 2):
@@ -68,6 +71,8 @@ def main() -> None:
       alive = outcome < 0
       ret[alive] += rew[alive]
       length[alive] += 1
+      slips[alive] += u.slip_event[alive].long()  # events of the step that ends an episode count
+      broke[alive] |= u.ball_break_event[alive]
       for k, name in enumerate(OUTCOMES):
         hit = (outcome < 0) & alive & tm.get_term(name)
         outcome[hit] = k
@@ -79,9 +84,12 @@ def main() -> None:
   res = {
     "checkpoint": args.checkpoint, "stage": args.stage, "variant": args.variant, "prop_seed": args.prop_seed,
     "props_sha1": hashlib.sha1(props.cpu().numpy().tobytes()).hexdigest(),
-    "rates": {name: names.count(name) / n for name in OUTCOMES},
+    "rates": {name: names.count(name) / n for name in OUTCOMES}
+    | {"any_slip": (slips > 0).float().mean().item(), "broke": broke.float().mean().item(),
+       "slips_per_episode": slips.float().mean().item()},
     "episodes": {
-      "outcome": names, "return": ret.tolist(), "length": length.tolist(),
+      "outcome": names, "slips": slips.tolist(), "broke": broke.tolist(), "return": ret.tolist(),
+      "length": length.tolist(),
       "mass": props[:, 0].tolist(), "friction": props[:, 1].tolist(), "fragile": props[:, 2].tolist(),
     },
   }

@@ -11,6 +11,7 @@ from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg, TerminationTermCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils import configclass
+from isaaclab_tasks.manager_based.manipulation.lift import mdp as lift_mdp
 
 from .hidden import FRAGILE, FRICTION, MASS, StageACfg, StageBCfg, sample_hidden
 
@@ -81,71 +82,91 @@ def finger_contact_force(
   return (finger_forces(env, sensor_names) * scale).clamp(0.0, clip)
 
 
-def ball_break(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], break_force: float) -> torch.Tensor:
-  """Termination: a fragile ball squeezed by either finger with more than break_force newtons.
+class ball_outcomes(ManagerTermBase):
+  """Termination `success`, which also records the failure events. Failures do not end the episode.
 
-  Only finger-ball force counts; impacts with the table never break the ball.
-  """
-  return (env.hidden_props[:, FRAGILE] > 0.5) & (finger_forces(env, sensor_names).amax(dim=-1) > break_force)
+  Success: both fingers grip the ball (each above contact_force) with its centre above height for
+  hold_steps consecutive steps, and the ball is not broken.
 
+  Failure events, one-step flags read by the outcome rewards (`failure_event`):
+  - env.slip_event: (1) while both fingers touch the ball, it moves more than slip_distance relative to
+    the fingertip point since the grasp began, or (2) a ball grasped above lift_height falls below
+    drop_height. Each event re-arms: the moved grasp gets a new reference, the dropped ball must be lifted
+    again. The ball can be grasped again after a slip.
+  - env.ball_break_event: the first step a fragile ball is squeezed by either finger with more than
+    break_force newtons (finger-ball force only; table impacts never break it). env.ball_broken stays set
+    until the reset: a broken ball earns no lift reward and cannot succeed.
 
-class ball_slip(ManagerTermBase):
-  """Termination: the ball slips.
-
-  Two cases. (1) While both fingers touch the ball (force above contact_force), the ball moves more
-  than slip_distance relative to the fingertip point, measured from where the grasp began. (2) A ball
-  that was grasped above lift_height falls back below drop_height (a drop).
-  Heights are above the env origin; the resting ball's centre sits at about 0.022 m.
+  Ending the episode on a failure would cost the policy the positive shaped reward of the remaining steps
+  on top of the failure cost; in a pilot this kept it away from fragile balls even at failure cost 0.
+  Heights are above the env origin; the resting cube's centre sits at about 0.021 m.
   """
 
   def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRLEnv):
     super().__init__(cfg, env)
-    n = env.num_envs
-    self.grasped = torch.zeros(n, dtype=torch.bool, device=env.device)
-    self.lifted = torch.zeros(n, dtype=torch.bool, device=env.device)
-    self.grasp_rel = torch.zeros(n, 3, device=env.device)  # ball position relative to the TCP at grasp start
+    n, dev = env.num_envs, env.device
+    self.grasped = torch.zeros(n, dtype=torch.bool, device=dev)
+    self.lifted = torch.zeros(n, dtype=torch.bool, device=dev)
+    self.grasp_rel = torch.zeros(n, 3, device=dev)  # ball position relative to the TCP at grasp start
+    self.count = torch.zeros(n, dtype=torch.long, device=dev)
+    env.slip_event = torch.zeros(n, dtype=torch.bool, device=dev)
+    env.ball_break_event = torch.zeros(n, dtype=torch.bool, device=dev)
+    env.ball_broken = torch.zeros(n, dtype=torch.bool, device=dev)
 
   def reset(self, env_ids: Sequence[int] | None = None) -> None:
     ids = slice(None) if env_ids is None else env_ids
     self.grasped[ids] = False
     self.lifted[ids] = False
+    self.count[ids] = 0
+    self._env.ball_broken[ids] = False
 
   def __call__(
     self, env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float, slip_distance: float,
-    lift_height: float, drop_height: float,
+    lift_height: float, drop_height: float, break_force: float, height: float, hold_steps: int,
   ) -> torch.Tensor:
     ball: RigidObject = env.scene["object"]
+    forces = finger_forces(env, sensor_names)  # (num_envs, num_fingers)
     rel = ball.data.root_pos_w - env.scene["ee_frame"].data.target_pos_w[:, 0]
-    height = ball.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
-    in_grasp = (finger_forces(env, sensor_names) > contact_force).all(dim=-1)
+    z = ball.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
+
+    crushed = (env.hidden_props[:, FRAGILE] > 0.5) & (forces.amax(dim=-1) > break_force)
+    env.ball_break_event = crushed & ~env.ball_broken
+    env.ball_broken |= crushed
+
+    in_grasp = (forces > contact_force).all(dim=-1)
     start = in_grasp & ~self.grasped
     self.grasp_rel[start] = rel[start]
     self.grasped = in_grasp  # losing contact ends the grasp; the next one gets a new reference
     moved = in_grasp & ((rel - self.grasp_rel).norm(dim=-1) > slip_distance)
-    self.lifted |= in_grasp & (height > lift_height)
-    dropped = self.lifted & (height < drop_height)
-    return moved | dropped
+    self.grasp_rel[moved] = rel[moved]
+    self.lifted |= in_grasp & (z > lift_height)
+    dropped = self.lifted & (z < drop_height)
+    self.lifted &= ~dropped
+    env.slip_event = moved | dropped
 
-
-class ball_success(ManagerTermBase):
-  """Termination: success. Both fingers grip the ball (each above contact_force) with its centre above
-  height for hold_steps consecutive steps. Heights are above the env origin."""
-
-  def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRLEnv):
-    super().__init__(cfg, env)
-    self.count = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-
-  def reset(self, env_ids: Sequence[int] | None = None) -> None:
-    self.count[slice(None) if env_ids is None else env_ids] = 0
-
-  def __call__(
-    self, env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float, height: float, hold_steps: int,
-  ) -> torch.Tensor:
-    ball: RigidObject = env.scene["object"]
-    up = ball.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2] > height
-    held = (finger_forces(env, sensor_names) > contact_force).all(dim=-1) & up
+    held = in_grasp & (z > height) & ~env.ball_broken
     self.count = torch.where(held, self.count + 1, 0)
     return self.count >= hold_steps
+
+
+def failure_event(env: ManagerBasedRLEnv, event: str) -> torch.Tensor:
+  """Reward: 1 on the step of a failure event recorded by `ball_outcomes` (env.<event>), else 0."""
+  return getattr(env, event).float()
+
+
+def lifted_if_intact(
+  env: ManagerBasedRLEnv, minimal_height: float, object_cfg: SceneEntityCfg = SceneEntityCfg("object"),
+) -> torch.Tensor:
+  """Stock `object_is_lifted`, zero once the ball is broken."""
+  return lift_mdp.object_is_lifted(env, minimal_height, object_cfg) * ~env.ball_broken
+
+
+def goal_distance_if_intact(
+  env: ManagerBasedRLEnv, std: float, minimal_height: float, command_name: str,
+  robot_cfg: SceneEntityCfg = SceneEntityCfg("robot"), object_cfg: SceneEntityCfg = SceneEntityCfg("object"),
+) -> torch.Tensor:
+  """Stock `object_goal_distance`, zero once the ball is broken."""
+  return lift_mdp.object_goal_distance(env, std, minimal_height, command_name, robot_cfg, object_cfg) * ~env.ball_broken
 
 
 class GripForceAction(JointEffortAction):

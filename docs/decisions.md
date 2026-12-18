@@ -246,3 +246,13 @@ Open question raised by the design, under test (heft5): the episode ends at the 
 policy sees the previous attempt's return for the whole next attempt, so a memoryless policy knows
 in attempt 2 that attempt 1 failed. Against a robust policy whose attempt-1 choice is fixed, that
 alone identifies the type.
+
+**heft5** (robust MLP, N = 2 attempts, 300 iterations, one seed): 100% success on attempt 1 for
+both types (4,096 cubes; attempt 2 never reached), so the held-return question above was not tested.
+Per-step inspection (`modal_apps/heft_inspect.py --every 1`): the policy commands 20 N and lifts
+while the fingers are still closing (about 0.18 s). At first touch the fragile cube is dragged up
+about 2 mm and the heavy one is not (cube height 23.1 vs 21.0 mm, wrist force -1.7 vs -2.4 N); on the
+next step the policy drops to 2.5 N on fragile cubes, whose measured finger force peaks at 2.3 N,
+under the 3 N break threshold. The first contact is a probe that costs nothing, so task A admits
+memoryless identification within one attempt, and the heft4 robust result (50%) reflects training,
+not the task.

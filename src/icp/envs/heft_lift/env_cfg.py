@@ -2,15 +2,18 @@
 
 One attempt = one Isaac Lab episode. The hand never has to reach or grasp from afar: it starts with the
 fingertip point at the resting cube's centre, gripper straight down, fingers open. The policy has two
-actions: the fingertip point's vertical speed (x, y and orientation held by IK) and the grip force.
+actions: the fingertip point's vertical speed (x, y and orientation held by IK) and the grip force
+(log-spaced 0.5-20 N per finger, always closing).
 
 Hidden properties are Stage B's (icp.envs.ball_lift.hidden): heavy (1 kg, needs about 10 N per finger
 to lift) or fragile (0.1 kg, broken above 3 N), 50/50. No single grip force lifts both.
 
 Rewards, in units of the success bonus (SUCCESS_BONUS):
 - success: +1 once; ends the attempt.
-- lift progress: up to LIFT_REWARD per second, so at most LIFT_REWARD * attempt length in total, well
-  under the bonus: ending the attempt by succeeding always pays.
+- lift shaping: potential-based, LIFT_REWARD times the change in lift progress (resting 0, success
+  height 1); its total over an attempt is at most LIFT_REWARD, so ending the attempt by succeeding always
+  pays. A first version paid LIFT_REWARD = 0.1 per second held: random exploration earned ~1e-4 of it,
+  squeeze damage dominated and both oracle and robust learned to keep the gripper open by iteration 8.
 - squeeze damage on fragile cubes: grows linearly with finger force above SOFT_FORCE, before the cube
   breaks at BREAK_FORCE, so gentleness has a gradient; a broken cube earns no lift reward and cannot
   succeed (the attempt then runs to its time limit).
@@ -49,6 +52,7 @@ CUBE_POS = (0.5, 0.0, 0.0215)  # m, env frame; the cube spawns resting (centre 0
 REST_HEIGHT = 0.021  # m above the env origin
 TCP_OFFSET = 0.1034  # m, fingertip point below panda_hand (the stock ee_frame offset)
 
+GRIP_FORCE_MIN = 0.5  # N per finger at grip action -1; +1 is GRIP_FORCE_MAX (20 N)
 ATTEMPT_S = 3.0  # attempt time limit; the scripted check (modal_apps/heft_check.py) sizes it
 CONTACT_FORCE = 0.2  # N, a finger counts as touching the cube above this
 SOFT_FORCE = 2.0  # N, squeeze damage on fragile cubes starts here
@@ -59,7 +63,7 @@ SUCCESS_HEIGHT = 0.08  # m, cube centre
 SUCCESS_HOLD_S = 0.3
 
 SUCCESS_BONUS = 10.0
-LIFT_REWARD = 0.1  # per second at full progress, in bonus units
+LIFT_REWARD = 0.5  # in bonus units, over the full lift
 DAMAGE_RATE = 0.2  # per second per SOFT_FORCE of excess force, in bonus units
 DROP_COST = 0.5  # in bonus units
 TIME_COST = 0.05  # per second, in bonus units
@@ -128,8 +132,8 @@ class HeftLiftEnvCfg(FrankaCubeLiftEnvCfg):
       scale=0.01,  # m per env step at action 1: 0.5 m/s
       start_pos=(CUBE_POS[0], CUBE_POS[1], REST_HEIGHT),
     )
-    self.actions.gripper_action = ball_mdp.GripForceActionCfg(
-      asset_name="robot", joint_names=["panda_finger.*"], scale=-GRIP_FORCE_MAX,  # +1 closes with 20 N per finger
+    self.actions.gripper_action = mdp.LogGripForceActionCfg(
+      asset_name="robot", joint_names=["panda_finger.*"], f_min=GRIP_FORCE_MIN, f_max=GRIP_FORCE_MAX,
     )
 
     self.commands.object_pose = None
@@ -154,8 +158,8 @@ class HeftLiftEnvCfg(FrankaCubeLiftEnvCfg):
       setattr(self.rewards, name, None)
     b = SUCCESS_BONUS
     self.rewards.success = RewTerm(func=isaaclab_mdp.is_terminated_term, params={"term_keys": "success"}, weight=b / step_dt)
-    self.rewards.lift_progress = RewTerm(
-      func=mdp.lift_progress, params={"rest_height": REST_HEIGHT, "success_height": SUCCESS_HEIGHT}, weight=LIFT_REWARD * b,
+    self.rewards.lift_shaping = RewTerm(
+      func=mdp.lift_shaping, params={"rest_height": REST_HEIGHT, "success_height": SUCCESS_HEIGHT}, weight=LIFT_REWARD * b,
     )
     self.rewards.squeeze_damage = RewTerm(
       func=mdp.squeeze_damage, params={"sensor_names": FINGER_SENSORS, "soft_force": SOFT_FORCE}, weight=-DAMAGE_RATE * b,

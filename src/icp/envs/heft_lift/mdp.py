@@ -6,11 +6,13 @@ action and finger contact forces.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
 from isaaclab.assets import Articulation, RigidObject
-from isaaclab.envs.mdp.actions.actions_cfg import DifferentialInverseKinematicsActionCfg
+from isaaclab.envs.mdp.actions.actions_cfg import DifferentialInverseKinematicsActionCfg, JointEffortActionCfg
+from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
 from isaaclab.envs.mdp.actions.task_space_actions import DifferentialInverseKinematicsAction
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg, TerminationTermCfg
 from isaaclab.utils import configclass
@@ -69,6 +71,43 @@ class VerticalIKActionCfg(DifferentialInverseKinematicsActionCfg):
   z_min: float = 0.015
   z_max: float = 0.30
   max_lead: float = 0.03  # m
+
+
+def grip_force(action: torch.Tensor, f_min: float, f_max: float) -> torch.Tensor:
+  """Grip force per finger (N) for a grip action in [-1, 1], log-spaced from f_min to f_max."""
+  u = (action.clamp(-1.0, 1.0) + 1.0) / 2.0
+  return torch.exp(math.log(f_min) + u * (math.log(f_max) - math.log(f_min)))
+
+
+def grip_action(force: float, f_min: float, f_max: float) -> float:
+  """Inverse of grip_force, for scripted policies."""
+  return 2.0 * (math.log(force) - math.log(f_min)) / (math.log(f_max) - math.log(f_min)) - 1.0
+
+
+class LogGripForceAction(JointEffortAction):
+  """One action in [-1, 1]: closing force on each finger, log-spaced from f_min to f_max (always closing).
+
+  Equal action steps are equal force ratios. A linear map over +-20 N gave the fragile cube's
+  1-2.5 N window about 4% of the action range, and exploration never found it; here it is about 25%.
+  """
+
+  cfg: LogGripForceActionCfg
+
+  @property
+  def action_dim(self) -> int:
+    return 1
+
+  def process_actions(self, actions: torch.Tensor) -> None:
+    self._raw_actions[:] = actions
+    force = grip_force(actions, self.cfg.f_min, self.cfg.f_max)  # (num_envs, 1)
+    self._processed_actions = -force.expand(-1, self._num_joints)  # finger joints close toward 0
+
+
+@configclass
+class LogGripForceActionCfg(JointEffortActionCfg):
+  class_type: type = LogGripForceAction
+  f_min: float = 0.5  # N
+  f_max: float = 20.0  # N
 
 
 def tcp_height(env: ManagerBasedRLEnv) -> torch.Tensor:
@@ -135,9 +174,31 @@ class heft_outcomes(ManagerTermBase):
 
 
 def lift_progress(env: ManagerBasedRLEnv, rest_height: float, success_height: float) -> torch.Tensor:
-  """Shaped reward in [0, 1]: how far the intact cube is from resting to the success height."""
+  """How far the intact cube is from resting (0) to the success height (1); 0 once broken."""
   z = env.scene["object"].data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
   return ((z - rest_height) / (success_height - rest_height)).clamp(0.0, 1.0) * ~env.cube_broken
+
+
+class lift_shaping(ManagerTermBase):
+  """Potential-based shaping (Ng et al. 1999) with potential = lift_progress: returns the change in
+  progress since the previous step, divided by step_dt (the reward manager multiplies by step_dt).
+
+  Every millimetre the intact cube rises pays at once, and the total over an attempt telescopes to the
+  final progress, so it does not reward staying lifted and cannot compete with the success bonus however
+  large the weight. Breaking the cube takes the progress back.
+  """
+
+  def __init__(self, cfg, env: ManagerBasedRLEnv):
+    super().__init__(cfg, env)
+    self.prev = torch.zeros(env.num_envs, device=env.device)
+
+  def reset(self, env_ids: Sequence[int] | None = None) -> None:
+    self.prev[slice(None) if env_ids is None else env_ids] = 0.0  # the cube starts resting
+
+  def __call__(self, env: ManagerBasedRLEnv, rest_height: float, success_height: float) -> torch.Tensor:
+    now = lift_progress(env, rest_height, success_height)
+    delta, self.prev = now - self.prev, now
+    return delta / env.step_dt
 
 
 def squeeze_damage(env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], soft_force: float) -> torch.Tensor:

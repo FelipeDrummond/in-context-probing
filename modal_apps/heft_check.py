@@ -46,7 +46,11 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
   from icp.envs.ball_lift.env_cfg import FINGER_SENSORS, GRIP_FORCE_MAX
   from icp.envs.ball_lift.hidden import FRAGILE
   from icp.envs.ball_lift.mdp import finger_forces
-  from icp.envs.heft_lift.env_cfg import REST_HEIGHT, SUCCESS_HEIGHT
+  from icp.envs.heft_lift.env_cfg import GRIP_FORCE_MIN, REST_HEIGHT, SUCCESS_HEIGHT
+  from icp.envs.heft_lift.mdp import grip_action
+
+  def g(force: float) -> float:
+    return grip_action(force, GRIP_FORCE_MIN, GRIP_FORCE_MAX)
 
   n_fixed = envs_per_force * len(FORCES)
   n = n_fixed + squeeze_envs
@@ -63,9 +67,9 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
   fragile = u.hidden_props[:, FRAGILE] > 0.5  # first attempt's types (resets resample)
 
   grip = torch.zeros(n, device=dev)
-  grip[:n_fixed] = torch.tensor(FORCES, device=dev).repeat_interleave(envs_per_force) / GRIP_FORCE_MAX
+  grip[:n_fixed] = torch.tensor([g(f) for f in FORCES], device=dev).repeat_interleave(envs_per_force)
   squeeze = torch.arange(n, device=dev) >= n_fixed
-  grip[squeeze] = F_GENTLE / GRIP_FORCE_MAX
+  grip[squeeze] = g(F_GENTLE)
   phase = torch.zeros(n, dtype=torch.long, device=dev)  # squeeze: 0 close, 1 probe, 2 firm wait, 3 lift
   phase_t = torch.zeros(n, device=dev)
   tcp0 = None
@@ -105,7 +109,7 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
     to_firm = reached & ~followed
     phase[to_lift] = 3
     phase[to_firm], phase_t[to_firm] = 2, t
-    grip[to_firm] = F_FIRM / GRIP_FORCE_MAX
+    grip[to_firm] = g(F_FIRM)
     firm_done = squeeze & (phase == 2) & (t - phase_t >= FIRM_WAIT_S)
     phase[firm_done] = 3
     act[squeeze, 0] = torch.where(phase[squeeze] == 1, PROBE_SPEED, torch.where(phase[squeeze] == 3, up[squeeze], 0.0))

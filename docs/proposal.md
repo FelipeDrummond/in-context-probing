@@ -2,6 +2,13 @@
 
 **Status:** plan of record, 2026-12-16. Window: 2026-12-16 to 2027-03-31.
 
+> **Revision 2026-12-18.** The task is now task A, the heft lift (`docs/heft_lift.md`). It
+> replaces Stages A and B on the full lift; why is in `docs/decisions.md`. The hand starts around
+> a cube that is heavy or fragile; a slip ends the attempt with no cost. G1 runs on task A; M2 runs
+> in-context learning over attempts on task A; Stage A (continuous mass and friction) is dropped
+> for now. Thresholds and gates below are unchanged. Open: what the policy sees between attempts
+> (design default 4), because a held previous return may let a memoryless policy solve attempt 2.
+
 ## Question
 
 Can a robot work out an unfamiliar object's hidden physical properties from its own

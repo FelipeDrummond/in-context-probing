@@ -78,7 +78,7 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
   rise_at_probe = torch.zeros(n, device=dev)
 
   done = torch.zeros(n, dtype=torch.bool, device=dev)
-  outcome = torch.full((n,), -1, dtype=torch.long, device=dev)  # 0 success, 1 time-out, 2 fell off table
+  outcome = torch.full((n,), -1, dtype=torch.long, device=dev)  # 0 success, 1 time-out, 2 fell off table, 3 slip
   t_end = torch.zeros(n, device=dev)
   ret = torch.zeros(n, device=dev)
   broke = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -125,7 +125,8 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
     ended = alive & (term | trunc)
     succ = ended & tm.get_term("success")
     off = ended & tm.get_term("object_dropping")
-    outcome[ended] = torch.where(succ[ended], 0, torch.where(off[ended], 2, 1))
+    slipped = ended & tm.get_term("slip")
+    outcome[ended] = torch.where(succ[ended], 0, torch.where(off[ended], 2, torch.where(slipped[ended], 3, 1)))
     t_end[ended] = (k + 1) * dt
     done |= ended
     if done.all():
@@ -140,6 +141,7 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
     return {"n": m, "success": round(s.float().sum().item() / m, 3),
             "t_success_median": round(t_end[s].median().item(), 3) if s.any() else None,
             "t_success_p90": round(t_end[s].quantile(0.9).item(), 3) if s.any() else None,
+            "slip": round((mask & (outcome == 3)).float().sum().item() / m, 3),
             "broke": round((mask & broke).float().sum().item() / m, 3),
             "dropped": round((mask & dropped).float().sum().item() / m, 3),
             "return": round(ret[mask].mean().item(), 2), "peak_force": round(peak[mask].mean().item(), 2)}

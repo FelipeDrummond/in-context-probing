@@ -138,6 +138,10 @@ class heft_outcomes(ManagerTermBase):
 
   - env.cube_broken: latched once a fragile cube is squeezed by either finger above break_force.
   - env.drop_event: one-step flag, a cube lifted above lift_height falls back below drop_height.
+  - env.slip_event: one-step flag, while both fingers touch the cube it sinks more than slip_distance
+    relative to the fingertip point since the grasp began (read by the `slip` termination). Vertical
+    only: as the fingers close, the cube is pushed sideways to centre between them by more than 3 mm,
+    which counted as slip when the full displacement was used.
   - success: both fingers on the cube (each above contact_force), cube centre above success_height for
     hold_steps consecutive steps, cube not broken.
   Heights are above the env origin; the resting cube's centre is at 0.021 m.
@@ -148,6 +152,9 @@ class heft_outcomes(ManagerTermBase):
     n, dev = env.num_envs, env.device
     self.lifted = torch.zeros(n, dtype=torch.bool, device=dev)
     self.count = torch.zeros(n, dtype=torch.long, device=dev)
+    self.grasped = torch.zeros(n, dtype=torch.bool, device=dev)
+    self.grasp_rel = torch.zeros(n, 3, device=dev)  # cube relative to the fingertip point at grasp start
+    env.slip_event = torch.zeros(n, dtype=torch.bool, device=dev)
     env.cube_broken = torch.zeros(n, dtype=torch.bool, device=dev)
     env.drop_event = torch.zeros(n, dtype=torch.bool, device=dev)
 
@@ -155,11 +162,12 @@ class heft_outcomes(ManagerTermBase):
     ids = slice(None) if env_ids is None else env_ids
     self.lifted[ids] = False
     self.count[ids] = 0
+    self.grasped[ids] = False
     self._env.cube_broken[ids] = False
 
   def __call__(
     self, env: ManagerBasedRLEnv, sensor_names: tuple[str, ...], contact_force: float, break_force: float,
-    lift_height: float, drop_height: float, success_height: float, hold_steps: int,
+    lift_height: float, drop_height: float, success_height: float, hold_steps: int, slip_distance: float,
   ) -> torch.Tensor:
     cube: RigidObject = env.scene["object"]
     forces = finger_forces(env, sensor_names)  # (num_envs, 2)
@@ -168,9 +176,20 @@ class heft_outcomes(ManagerTermBase):
     self.lifted |= z > lift_height
     env.drop_event = self.lifted & (z < drop_height)
     self.lifted &= ~env.drop_event
-    held = (forces > contact_force).all(dim=-1) & (z > success_height) & ~env.cube_broken
+    in_grasp = (forces > contact_force).all(dim=-1)
+    rel = cube.data.root_pos_w - env.scene["ee_frame"].data.target_pos_w[:, 0]
+    start = in_grasp & ~self.grasped
+    self.grasp_rel[start] = rel[start]
+    self.grasped = in_grasp  # losing contact ends the grasp; the next one gets a new reference
+    env.slip_event = in_grasp & (self.grasp_rel[:, 2] - rel[:, 2] > slip_distance)
+    held = in_grasp & (z > success_height) & ~env.cube_broken
     self.count = torch.where(held, self.count + 1, 0)
     return self.count >= hold_steps
+
+
+def slip(env: ManagerBasedRLEnv) -> torch.Tensor:
+  """Termination: the cube slipped in the grasp this step (heft_outcomes, computed just before)."""
+  return env.slip_event
 
 
 def lift_progress(env: ManagerBasedRLEnv, rest_height: float, success_height: float) -> torch.Tensor:

@@ -17,6 +17,7 @@ Rewards, in units of the success bonus (SUCCESS_BONUS):
 - squeeze damage on fragile cubes: grows linearly with finger force above SOFT_FORCE, before the cube
   breaks at BREAK_FORCE, so gentleness has a gradient; a broken cube earns no lift reward and cannot
   succeed (the attempt then runs to its time limit).
+- slip of the cube in the grasp: ends the attempt, no cost (SLIP_DISTANCE).
 - drop of a lifted cube: DROP_COST once.
 - time: TIME_COST per second, the price of probing.
 Weights are value / step_dt or value per second: the reward manager multiplies by step_dt.
@@ -61,6 +62,11 @@ LIFT_HEIGHT = 0.04  # m: a cube above this was lifted (drop detection)
 DROP_HEIGHT = 0.03  # m
 SUCCESS_HEIGHT = 0.08  # m, cube centre
 SUCCESS_HOLD_S = 0.3
+# Slip: while both fingers touch the cube, it sinks more than SLIP_DISTANCE relative to the fingertip
+# point. A slip ends the attempt with no penalty beyond the lost chance of success. Strict on purpose:
+# lifting gently and squeezing harder once the cube stays behind (which solves a single attempt for
+# either type) then fails on heavy cubes, so carrying what an attempt revealed to the next one pays.
+SLIP_DISTANCE = 0.003  # m
 
 SUCCESS_BONUS = 10.0
 LIFT_REWARD = 0.5  # in bonus units, over the full lift
@@ -150,8 +156,9 @@ class HeftLiftEnvCfg(FrankaCubeLiftEnvCfg):
       func=mdp.heft_outcomes,
       params={"sensor_names": FINGER_SENSORS, "contact_force": CONTACT_FORCE, "break_force": BREAK_FORCE,
               "lift_height": LIFT_HEIGHT, "drop_height": DROP_HEIGHT, "success_height": SUCCESS_HEIGHT,
-              "hold_steps": round(SUCCESS_HOLD_S / step_dt)},
+              "hold_steps": round(SUCCESS_HOLD_S / step_dt), "slip_distance": SLIP_DISTANCE},
     )
+    self.terminations.slip = DoneTerm(func=mdp.slip)  # after `success`, which computes the slip flag
 
     for name in ("reaching_object", "lifting_object", "object_goal_tracking", "object_goal_tracking_fine_grained",
                  "joint_vel"):

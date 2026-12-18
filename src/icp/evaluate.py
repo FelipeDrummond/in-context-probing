@@ -15,6 +15,7 @@ import os
 
 # First matching termination wins: time-out last.
 OUTCOMES = ("object_dropping", "success", "time_out")
+HEFT_OUTCOMES = ("slip", "object_dropping", "success", "time_out")
 
 
 def main() -> None:
@@ -59,7 +60,8 @@ def main() -> None:
   policy = runner.get_inference_policy(device="cuda:0")
 
   tm = u.termination_manager
-  for name in OUTCOMES:
+  outcomes = HEFT_OUTCOMES if heft else OUTCOMES
+  for name in outcomes:
     assert name in tm.active_terms, f"termination {name} missing from {tm.active_terms}"
   n = args.num_episodes
   outcome = torch.full((n,), -1, dtype=torch.long, device="cuda:0")
@@ -77,18 +79,18 @@ def main() -> None:
       # events of the step that ends an episode count; heft-lift: drops count as slips
       slips[alive] += (u.drop_event if heft else u.slip_event)[alive].long()
       broke[alive] |= (u.cube_broken if heft else u.ball_break_event)[alive]
-      for k, name in enumerate(OUTCOMES):
+      for k, name in enumerate(outcomes):
         hit = (outcome < 0) & alive & tm.get_term(name)
         outcome[hit] = k
       if (outcome >= 0).all():
         break
   assert (outcome >= 0).all(), "some episodes never ended"
 
-  names = [OUTCOMES[k] for k in outcome.tolist()]
+  names = [outcomes[k] for k in outcome.tolist()]
   res = {
     "checkpoint": args.checkpoint, "stage": args.stage, "variant": args.variant, "prop_seed": args.prop_seed,
     "props_sha1": hashlib.sha1(props.cpu().numpy().tobytes()).hexdigest(),
-    "rates": {name: names.count(name) / n for name in OUTCOMES}
+    "rates": {name: names.count(name) / n for name in outcomes}
     | {"any_slip": (slips > 0).float().mean().item(), "broke": broke.float().mean().item(),
        "slips_per_episode": slips.float().mean().item()},
     "episodes": {

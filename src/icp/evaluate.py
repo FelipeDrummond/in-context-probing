@@ -44,6 +44,7 @@ def main() -> None:
   task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_episodes)
   env_cfg.seed = args.prop_seed
+  env_cfg.curriculum.failure_cost_ramp = None  # evaluate at the full failure cost
   if args.grip_max is not None:
     env_cfg.actions.gripper_action.scale = -args.grip_max
   agent = runner_cfg(args.variant, 0, 0)

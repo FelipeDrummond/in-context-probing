@@ -12,6 +12,7 @@ on both finger joints with no position stiffness. The robot is otherwise stock. 
 
 import isaaclab.envs.mdp as isaaclab_mdp
 from isaaclab.actuators import ImplicitActuatorCfg
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -57,6 +58,8 @@ DROP_HEIGHT = 0.04  # m
 SUCCESS_HEIGHT = 0.15  # m above the env origin
 SUCCESS_HOLD_S = 0.5
 SUCCESS_BONUS = 50.0
+COST_RAMP_ITERS = (300, 800)
+PPO_STEPS_PER_ITER = 24  # num_steps_per_env of the stock lift PPO config (icp.agents)
 
 
 @configclass
@@ -128,6 +131,13 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
       setattr(self.rewards, f"{event}_outcome", RewTerm(
         func=mdp.failure_event, params={"event": f"{event}_event"}, weight=-c * SUCCESS_BONUS / step_dt,
       ))
+    # Failure costs start at 0 and reach their value between COST_RAMP_ITERS PPO iterations (training
+    # only: the evaluator removes the ramp).
+    self.curriculum.failure_cost_ramp = CurrTerm(
+      func=mdp.failure_cost_ramp,
+      params={"term_names": tuple(f"{e}_outcome" for e in self.failure_costs()),
+              "start_step": COST_RAMP_ITERS[0] * PPO_STEPS_PER_ITER, "end_step": COST_RAMP_ITERS[1] * PPO_STEPS_PER_ITER},
+    )
 
   def failure_costs(self) -> dict[str, float]:
     """Failure cost per event, in units of the success bonus (c_f in docs/probe_model.md)."""

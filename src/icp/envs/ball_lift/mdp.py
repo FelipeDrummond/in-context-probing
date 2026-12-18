@@ -8,7 +8,7 @@ import torch
 from isaaclab.assets import RigidObject
 from isaaclab.envs.mdp.actions.actions_cfg import JointEffortActionCfg
 from isaaclab.envs.mdp.actions.joint_actions import JointEffortAction
-from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg, TerminationTermCfg
+from isaaclab.managers import CurriculumTermCfg, EventTermCfg, ManagerTermBase, SceneEntityCfg, TerminationTermCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils import configclass
 from isaaclab_tasks.manager_based.manipulation.lift import mdp as lift_mdp
@@ -167,6 +167,33 @@ def goal_distance_if_intact(
 ) -> torch.Tensor:
   """Stock `object_goal_distance`, zero once the ball is broken."""
   return lift_mdp.object_goal_distance(env, std, minimal_height, command_name, robot_cfg, object_cfg) * ~env.ball_broken
+
+
+class failure_cost_ramp(ManagerTermBase):
+  """Curriculum: scale the failure-outcome reward weights from 0 to their configured value.
+
+  The scale is 0 before start_step env steps, rises linearly to 1 at end_step, and stays 1. The
+  configured weights (read on the first call, after any override of the config) are the final ones.
+  At full cost from the start, early random grips (which break fragile and drop heavy cubes) cost more
+  than lifting earns, and the policy learned never to touch the cube.
+  """
+
+  def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRLEnv):
+    super().__init__(cfg, env)
+    self.final: dict[str, float] | None = None
+
+  def __call__(
+    self, env: ManagerBasedRLEnv, env_ids: Sequence[int], term_names: tuple[str, ...], start_step: int, end_step: int,
+  ) -> float:
+    rm = env.reward_manager
+    if self.final is None:
+      self.final = {n: rm.get_term_cfg(n).weight for n in term_names}
+    scale = min(max((env.common_step_counter - start_step) / (end_step - start_step), 0.0), 1.0)
+    for n, w in self.final.items():
+      term = rm.get_term_cfg(n)
+      term.weight = w * scale
+      rm.set_term_cfg(n, term)
+    return scale
 
 
 class GripForceAction(JointEffortAction):

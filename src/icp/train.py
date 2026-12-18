@@ -48,6 +48,9 @@ def main() -> None:
   if args.grip_max is not None:
     env_cfg.actions.gripper_action.scale = -args.grip_max  # finger joints close toward 0
   agent = runner_cfg(args.variant, args.seed, args.max_iterations)
+  from icp.envs.ball_lift.env_cfg import PPO_STEPS_PER_ITER
+
+  assert agent.num_steps_per_env == PPO_STEPS_PER_ITER, "the failure-cost ramp is set in PPO iterations"
   env = RslRlVecEnvWrapper(gym.make(task, cfg=env_cfg), clip_actions=agent.clip_actions)
   with open(os.path.join(args.log_dir, "params.json"), "w") as f:
     json.dump({"args": vars(args), "task": task, "agent": agent.to_dict()}, f, indent=1, default=str)

@@ -5,7 +5,7 @@ task `ICP-HeftLift-Franka-v0`, `--stage H` in `icp.train` and `icp.evaluate`.
 
 ## Setup
 
-- The Franka's hand starts open around a 4.3 cm cube resting on the table, fingertip point at the
+- The Franka's hand starts open around a cube resting on the table, fingertip point at the
   cube's centre, gripper straight down (`modal_apps/heft_start_pose.py`).
 - Two actions: vertical speed of the fingertip point (x, y and orientation held by IK) and grip force
   per finger, log-spaced over 0.5-20 N, always closing.

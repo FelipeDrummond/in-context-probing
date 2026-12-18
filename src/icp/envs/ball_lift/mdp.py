@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -169,31 +170,42 @@ def goal_distance_if_intact(
   return lift_mdp.object_goal_distance(env, std, minimal_height, command_name, robot_cfg, object_cfg) * ~env.ball_broken
 
 
-class failure_cost_ramp(ManagerTermBase):
-  """Curriculum: scale the failure-outcome reward weights from 0 to their configured value.
+class failure_ramp(ManagerTermBase):
+  """Curriculum: bring in the failure costs and the fragile ball's break force over training.
 
-  The scale is 0 before start_step env steps, rises linearly to 1 at end_step, and stays 1. The
-  configured weights (read on the first call, after any override of the config) are the final ones.
-  At full cost from the start, early random grips (which break fragile and drop heavy cubes) cost more
-  than lifting earns, and the policy learned never to touch the cube.
+  A scale s is 0 before start_step env steps, rises linearly to 1 at end_step, and stays 1.
+  - The failure-outcome reward weights are s times their configured value.
+  - The break force (param of the `success` termination, mdp.ball_outcomes) is infinite while s = 0,
+    then goes linearly from break_force_start to its configured value. Stage A (infinite) is unchanged.
+  The configured values (read on the first call, after any override of the config) are the final ones.
+  At full cost from the start, early random grips cost more than lifting earns and the policy never
+  touched the cube; with fragile balls breakable from the start, the light half of the balls, which any
+  grip lifts, no longer taught lifting.
   """
 
   def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRLEnv):
     super().__init__(cfg, env)
-    self.final: dict[str, float] | None = None
+    self.weights: dict[str, float] | None = None
+    self.break_force = 0.0
 
   def __call__(
     self, env: ManagerBasedRLEnv, env_ids: Sequence[int], term_names: tuple[str, ...], start_step: int, end_step: int,
+    break_force_start: float,
   ) -> float:
-    rm = env.reward_manager
-    if self.final is None:
-      self.final = {n: rm.get_term_cfg(n).weight for n in term_names}
-    scale = min(max((env.common_step_counter - start_step) / (end_step - start_step), 0.0), 1.0)
-    for n, w in self.final.items():
+    rm, outcomes = env.reward_manager, env.termination_manager.get_term_cfg("success")
+    if self.weights is None:
+      self.weights = {n: rm.get_term_cfg(n).weight for n in term_names}
+      self.break_force = outcomes.params["break_force"]
+    s = min(max((env.common_step_counter - start_step) / (end_step - start_step), 0.0), 1.0)
+    for n, w in self.weights.items():
       term = rm.get_term_cfg(n)
-      term.weight = w * scale
+      term.weight = w * s
       rm.set_term_cfg(n, term)
-    return scale
+    if math.isfinite(self.break_force):
+      outcomes.params["break_force"] = (
+        math.inf if s == 0.0 else break_force_start + (self.break_force - break_force_start) * s
+      )
+    return s
 
 
 class GripForceAction(JointEffortAction):

@@ -131,12 +131,13 @@ class BallLiftStageAEnvCfg(FrankaCubeLiftEnvCfg):
       setattr(self.rewards, f"{event}_outcome", RewTerm(
         func=mdp.failure_event, params={"event": f"{event}_event"}, weight=-c * SUCCESS_BONUS / step_dt,
       ))
-    # Failure costs start at 0 and reach their value between COST_RAMP_ITERS PPO iterations (training
-    # only: the evaluator removes the ramp).
-    self.curriculum.failure_cost_ramp = CurrTerm(
-      func=mdp.failure_cost_ramp,
+    # Failure costs start at 0 and fragile balls unbreakable; both reach their values between
+    # COST_RAMP_ITERS PPO iterations (training only: the evaluator removes the ramp).
+    self.curriculum.failure_ramp = CurrTerm(
+      func=mdp.failure_ramp,
       params={"term_names": tuple(f"{e}_outcome" for e in self.failure_costs()),
-              "start_step": COST_RAMP_ITERS[0] * PPO_STEPS_PER_ITER, "end_step": COST_RAMP_ITERS[1] * PPO_STEPS_PER_ITER},
+              "start_step": COST_RAMP_ITERS[0] * PPO_STEPS_PER_ITER, "end_step": COST_RAMP_ITERS[1] * PPO_STEPS_PER_ITER,
+              "break_force_start": GRIP_FORCE_MAX},
     )
 
   def failure_costs(self) -> dict[str, float]:

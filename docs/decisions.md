@@ -203,3 +203,46 @@ attempts, 200 steps):
 - the policy observation is 40 values.
 The success path in the real env is covered only by the CPU tests, because random actions never
 lift the ball.
+
+## 2026-12-18: Ball and cube Stage B dropped; task A (heft lift) replaces them
+
+Stage B on the stock lift (reach, grasp, lift) never gave a clean robust-vs-oracle comparison:
+- **cube2** (oracle, failure cost 0, 1,500 iterations): heavy 34.6% success, 52.9% slip; fragile
+  99.6% time-out. Lifting appeared only after ~900 iterations.
+- **cube3** (cost 1, failures do not end the episode) and **cube4** (cost ramped from 0 over
+  iterations 300-800): never lifted.
+- **cube5** (break force and cost ramped together): 28% success at iteration 300, collapsed when the
+  ramp began, success 0 at the end (heavy 0.1%, fragile 100% time-out).
+Most of the effort went into reaching and grasping, which the research question does not need.
+Decision (with Felipe): fragility is one instance, not the goal; the goal is identifying hidden
+properties from vision and proprioception in context. Simplify the task so the comparison is cheap.
+
+**Task A** (`src/icp/envs/heft_lift/`, spec in `docs/heft_lift.md`): the hand starts open around the
+cube; two actions, vertical speed and grip force. Changes that made it learnable, each found by a
+failed run:
+- Lift reward potential-based (heft1: 0.1 per second held → both policies kept the gripper open
+  by iteration 8).
+- Grip action log-spaced over 0.5-20 N (heft2: the fragile 1-2.5 N window was 4% of a linear
+  ±20 N range; the oracle lifted heavy cubes only, 50.6% success).
+- A slip (cube sinks 3 mm in the grasp) ends the attempt, no cost. Without it the robust MLP
+  learned to probe within the attempt (gentle lift, loosen when the cube follows) and the task
+  needed no memory across attempts; the scripted squeeze strategy solved both types (heavy 1.32 s,
+  fragile 1.04 s).
+
+Results, 300 iterations, one seed, deterministic evaluation on 4,096 fixed cubes:
+
+| Run | Heavy | Fragile |
+|---|---|---|
+| heft3 oracle (no slip rule) | 100% (1.06 s) | 100% (0.98 s) |
+| heft3 robust (no slip rule) | 0% (retries gently, times out) | 100% (0.98 s) |
+| heft4 oracle (slip rule) | 100% (1.06 s) | 100% (0.98 s) |
+| heft4 robust (slip rule) | 100% (1.06 s) | 0% (100% slip at 0.26 s, 0 breaks) |
+
+heft4 is the single-attempt G1 comparison on task A: oracle minus robust = 50 points. The robust
+policy did not stop trying (time-outs ~0% throughout training); it gambles on heavy.
+
+Multi-attempt (LAT-55 cherry-picked): `--attempts N`, `--policy lstm`, per-attempt evaluation.
+Open question raised by the design, under test (heft5): the episode ends at the first success and the
+policy sees the previous attempt's return for the whole next attempt, so a memoryless policy knows
+in attempt 2 that attempt 1 failed. Against a robust policy whose attempt-1 choice is fixed, that
+alone identifies the type.

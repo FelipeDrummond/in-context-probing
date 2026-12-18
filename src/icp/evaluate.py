@@ -20,7 +20,7 @@ OUTCOMES = ("object_dropping", "success", "time_out")
 def main() -> None:
   p = argparse.ArgumentParser()
   p.add_argument("--checkpoint", required=True)
-  p.add_argument("--stage", choices=["A", "B"], required=True)
+  p.add_argument("--stage", choices=["A", "B", "H"], required=True)
   p.add_argument("--variant", choices=["robust", "oracle"], required=True)
   p.add_argument("--num-episodes", type=int, default=4096)
   p.add_argument("--prop-seed", type=int, default=1234)
@@ -41,10 +41,12 @@ def main() -> None:
   import icp.tasks  # noqa: F401
   from icp.agents import runner_cfg
 
-  task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
+  heft = args.stage == "H"
+  task = "ICP-HeftLift-Franka-v0" if heft else f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_episodes)
   env_cfg.seed = args.prop_seed
-  env_cfg.curriculum.failure_ramp = None  # evaluate at the full failure cost and break force
+  if not heft:
+    env_cfg.curriculum.failure_ramp = None  # evaluate at the full failure cost and break force
   if args.grip_max is not None:
     env_cfg.actions.gripper_action.scale = -args.grip_max
   agent = runner_cfg(args.variant, 0, 0)
@@ -72,8 +74,9 @@ def main() -> None:
       alive = outcome < 0
       ret[alive] += rew[alive]
       length[alive] += 1
-      slips[alive] += u.slip_event[alive].long()  # events of the step that ends an episode count
-      broke[alive] |= u.ball_break_event[alive]
+      # events of the step that ends an episode count; heft-lift: drops count as slips
+      slips[alive] += (u.drop_event if heft else u.slip_event)[alive].long()
+      broke[alive] |= (u.cube_broken if heft else u.ball_break_event)[alive]
       for k, name in enumerate(OUTCOMES):
         hit = (outcome < 0) & alive & tm.get_term(name)
         outcome[hit] = k

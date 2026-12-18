@@ -14,3 +14,13 @@ for _stage in ("A", "B"):
       "rsl_rl_cfg_entry_point": LIFT_PPO,
     },
   )
+
+gym.register(
+  id="ICP-HeftLift-Franka-v0",
+  entry_point="isaaclab.envs:ManagerBasedRLEnv",
+  disable_env_checker=True,
+  kwargs={
+    "env_cfg_entry_point": "icp.envs.heft_lift.env_cfg:HeftLiftEnvCfg",
+    "rsl_rl_cfg_entry_point": LIFT_PPO,
+  },
+)

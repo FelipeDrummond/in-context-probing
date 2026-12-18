@@ -1,4 +1,4 @@
-"""Train PPO on ball-lift. Runs inside the Isaac image (launched by modal_apps/train.py).
+"""Train PPO on ball-lift (stages A, B) or heft-lift (H, task A of docs/heft_lift.md). Runs inside the Isaac image (launched by modal_apps/train.py).
 
   python -m icp.train --stage A --variant robust --seed 0 --max-iterations 1500 --log-dir /data/runs/x
 """
@@ -11,7 +11,7 @@ import time
 
 def main() -> None:
   p = argparse.ArgumentParser()
-  p.add_argument("--stage", choices=["A", "B"], required=True)
+  p.add_argument("--stage", choices=["A", "B", "H"], required=True)
   p.add_argument("--variant", choices=["robust", "oracle"], required=True)
   p.add_argument("--seed", type=int, required=True)
   p.add_argument("--max-iterations", type=int, required=True)
@@ -36,7 +36,7 @@ def main() -> None:
   import icp.tasks  # noqa: F401
   from icp.agents import runner_cfg
 
-  task = f"ICP-BallLift-Franka-Stage{args.stage}-v0"
+  task = "ICP-HeftLift-Franka-v0" if args.stage == "H" else f"ICP-BallLift-Franka-Stage{args.stage}-v0"
   env_cfg = parse_env_cfg(task, device="cuda:0", num_envs=args.num_envs)
   env_cfg.seed = args.seed
   if args.failure_cost is not None:

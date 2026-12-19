@@ -20,9 +20,14 @@ app = modal.App("icp-heft-start-pose", image=icp_image)
 
 
 @app.function(gpu="L4", timeout=900)
-def solve(target_x: float, target_z: float) -> dict:
+def solve(target_x: float, target_z: float) -> None:
+  from icp.isolate import run_forked
+
+  run_forked(_solve, target_x, target_z)
+
+
+def _solve(target_x: float, target_z: float) -> None:
   import math
-  import os
 
   TARGET_TCP = (target_x, target_z)
 
@@ -72,7 +77,6 @@ def solve(target_x: float, target_z: float) -> dict:
          "hand_quat_w": [round(v, 4) for v in robot.data.body_quat_w[0, hand].tolist()],
          "limits": robot.data.joint_pos_limits[0, :7].tolist()}
   print("POSE", res, flush=True)
-  os._exit(0)
 
 
 @app.local_entrypoint()

@@ -19,10 +19,15 @@ WAITS = (0.0, 0.5, 1.0)
 
 
 @app.function(gpu="L4", timeout=1800)
-def check(envs_per_combo: int = 300, grip: float = 0.0) -> None:
+def check(envs_per_combo: int = 300, grip: float = 0.0, mass: float = 0.0) -> None:
+  from icp.isolate import run_forked
+
+  run_forked(_check, envs_per_combo, grip, mass)
+
+
+def _check(envs_per_combo: int = 300, grip: float = 0.0, mass: float = 0.0) -> None:
   import itertools
   import json
-  import os
 
   from isaaclab.app import AppLauncher
 
@@ -43,6 +48,9 @@ def check(envs_per_combo: int = 300, grip: float = 0.0) -> None:
   if grip > 0:  # override the grip force per finger (action and actuator effort limit)
     cfg.actions.gripper_action.grip_force = grip
     cfg.scene.robot.actuators["panda_hand"].effort_limit_sim = grip
+  if mass > 0:  # fix the contents mass, so the total weight says nothing about the type
+    cfg.events.contents.params["contents_cfg"].mass = (mass, mass)
+  print(f"contents mass: {cfg.events.contents.params['contents_cfg'].mass} kg", flush=True)
   print(f"grip force per finger: {cfg.actions.gripper_action.grip_force} N", flush=True)
   env = gym.make(task, cfg=cfg)
   u = env.unwrapped
@@ -104,9 +112,8 @@ def check(envs_per_combo: int = 300, grip: float = 0.0) -> None:
         "t_success": round(t_end[m & (outcome == 0)].median().item(), 2) if (m & (outcome == 0)).any() else None,
       }
   print("PLACE " + json.dumps(res), flush=True)
-  os._exit(0)
 
 
 @app.local_entrypoint()
-def main(envs_per_combo: int = 300, grip: float = 0.0):
-  check.remote(envs_per_combo, grip)
+def main(envs_per_combo: int = 300, grip: float = 0.0, mass: float = 0.0):
+  check.remote(envs_per_combo, grip, mass)

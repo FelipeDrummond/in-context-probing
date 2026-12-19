@@ -47,9 +47,14 @@ def type_accuracy(x, y, n_classes: int = 3, steps: int = 500) -> float:
 
 @app.function(gpu="L4", timeout=1200)
 def check(num_envs: int = 512) -> None:
+  from icp.isolate import run_forked
+
+  run_forked(_check, num_envs)
+
+
+def _check(num_envs: int = 512) -> None:
   import json
   import math
-  import os
 
   from isaaclab.app import AppLauncher
 
@@ -112,7 +117,6 @@ def check(num_envs: int = 512) -> None:
          "rows": rows, "tipped": tipped, "counts": {n: int((kind == i).sum()) for i, n in enumerate(TYPE_NAMES)},
          "box_z_median": round(box_z.median().item(), 4), "box_z_min": round(box_z.min().item(), 4)}
   print("BOXCHECK " + json.dumps(out), flush=True)
-  os._exit(0)
 
 
 @app.local_entrypoint()

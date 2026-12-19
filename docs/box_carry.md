@@ -148,3 +148,11 @@ points worse on fast carries (e.g. 0.5 m/s, 0.5 s wait: rigid 75%, loose 66%, os
 The failures follow the total mass (0.6-1.3 kg against a friction capacity of about 16 N), not the
 contents type, and mass is visible in the wrist force at rest. So a lower grip does not create a
 decision that needs the type; it creates one that needs the mass, which needs no memory.
+
+### Fixed contents mass (0.7 kg), 10 N grip (`--grip 10 --mass 0.7`)
+
+All 2,700 carries succeed apart from ~3% time-outs for the oscillator at 0.3-0.5 m/s with a 1 s
+wait. The box sinks under 5 mm in the grasp. The type changes only the **time** to a settled
+placement at 0.3-0.5 m/s: loose ~3.35 s, rigid ~3.8 s, oscillator ~4.3 s (0 s wait), because an
+oscillating box keeps swaying after the stop and the success check needs it upright and still.
+That delay is visible as box motion at the moment it matters, so it does not need memory either.

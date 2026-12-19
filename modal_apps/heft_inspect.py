@@ -17,8 +17,13 @@ vol = modal.Volume.from_name("icp-data")
 
 @app.function(gpu="L4", timeout=1200, volumes={"/data": vol})
 def inspect(run: str, num_envs: int, every: int, max_rows: int) -> None:
+  from icp.isolate import run_forked
+
+  run_forked(_inspect, run, num_envs, every, max_rows)
+
+
+def _inspect(run: str, num_envs: int, every: int, max_rows: int) -> None:
   import json
-  import os
 
   from isaaclab.app import AppLauncher
 
@@ -87,7 +92,6 @@ def inspect(run: str, num_envs: int, every: int, max_rows: int) -> None:
     out[mode] = {"rows": rows, "success_heavy": round(succ[~fragile].float().mean().item(), 3),
                  "success_fragile": round(succ[fragile].float().mean().item(), 3)}
   print("INSPECT " + json.dumps(out), flush=True)
-  os._exit(0)
 
 
 @app.local_entrypoint()

@@ -32,8 +32,13 @@ FIRM_WAIT_S = 0.1
 
 @app.function(gpu="L4", timeout=1800)
 def check(envs_per_force: int, squeeze_envs: int) -> None:
+  from icp.isolate import run_forked
+
+  run_forked(_check, envs_per_force, squeeze_envs)
+
+
+def _check(envs_per_force: int, squeeze_envs: int) -> None:
   import json
-  import os
 
   from isaaclab.app import AppLauncher
 
@@ -160,7 +165,6 @@ def check(envs_per_force: int, squeeze_envs: int) -> None:
       "wrist_fz_N": [round(v, 2) for v in wrist_fz[sel].quantile(torch.tensor([0.05, 0.5, 0.95], device=dev)).tolist()],
     }
   print("HEFT " + json.dumps(res), flush=True)
-  os._exit(0)
 
 
 @app.local_entrypoint()

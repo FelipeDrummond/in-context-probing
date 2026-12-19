@@ -19,7 +19,7 @@ WAITS = (0.0, 0.5, 1.0)
 
 
 @app.function(gpu="L4", timeout=1800)
-def check(envs_per_combo: int = 300) -> None:
+def check(envs_per_combo: int = 300, grip: float = 0.0) -> None:
   import itertools
   import json
   import os
@@ -40,6 +40,10 @@ def check(envs_per_combo: int = 300) -> None:
   task = "ICP-BoxCarry-Franka-v0"
   cfg = parse_env_cfg(task, device="cuda:0", num_envs=n)
   cfg.seed = 0
+  if grip > 0:  # override the grip force per finger (action and actuator effort limit)
+    cfg.actions.gripper_action.grip_force = grip
+    cfg.scene.robot.actuators["panda_hand"].effort_limit_sim = grip
+  print(f"grip force per finger: {cfg.actions.gripper_action.grip_force} N", flush=True)
   env = gym.make(task, cfg=cfg)
   u = env.unwrapped
   env.reset(seed=0)
@@ -54,6 +58,9 @@ def check(envs_per_combo: int = 300) -> None:
   outcome = torch.full((n,), -1, dtype=torch.long, device=dev)  # 0 success, 1 tipped, 2 dropped, 3 time-out
   t_end = torch.zeros(n, device=dev)
   touched_at = torch.full((n,), -1.0, device=dev)
+  hand = u.scene["robot"].find_bodies("panda_hand")[0][0]
+  rel0 = None
+  slip = torch.zeros(n, device=dev)  # max sinking of the box relative to the hand before release, m
   with torch.inference_mode():
     for k in range(int(u.max_episode_length)):
       t = k * dt
@@ -70,6 +77,12 @@ def check(envs_per_combo: int = 300) -> None:
       release = (touched_at >= 0) & (t - touched_at >= wait)
       act[:, 3] = torch.where(release, 1.0, -1.0)
       _, _, term, trunc, _ = env.step(act)
+      rel = box.data.root_pos_w[:, 2] - u.scene["robot"].data.body_pos_w[:, hand, 2]
+      if k == int(0.3 / dt):
+        rel0 = rel.clone()  # after the initial settling
+      if rel0 is not None:
+        held = (outcome < 0) & ~release
+        slip = torch.where(held, torch.maximum(slip, rel0 - rel), slip)
       alive = outcome < 0
       for code, name in ((0, "success"), (1, "tipped"), (2, "object_dropping"), (3, "time_out")):
         hit = alive & tm.get_term(name)
@@ -87,6 +100,7 @@ def check(envs_per_combo: int = 300) -> None:
         "n": int(m.sum()),
         **{o: round(((outcome == code) & m).sum().item() / mm.item(), 3)
            for code, o in enumerate(("success", "tipped", "dropped", "time_out"))},
+        "slip_mm_p90": round(slip[m].quantile(0.9).item() * 1000, 1),
         "t_success": round(t_end[m & (outcome == 0)].median().item(), 2) if (m & (outcome == 0)).any() else None,
       }
   print("PLACE " + json.dumps(res), flush=True)
@@ -94,5 +108,5 @@ def check(envs_per_combo: int = 300) -> None:
 
 
 @app.local_entrypoint()
-def main(envs_per_combo: int = 300):
-  check.remote(envs_per_combo)
+def main(envs_per_combo: int = 300, grip: float = 0.0):
+  check.remote(envs_per_combo, grip)

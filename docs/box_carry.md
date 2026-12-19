@@ -139,3 +139,12 @@ Why, and what it implies: the box tips after release only if the contents are st
 and moving contents show in the wrist force at that moment. So "when to let go" depends on the
 current state, which a memoryless policy sees; it can never need memory. Only choices made from rest
 whose harm comes at once (an impulse at the start or stop of a fast move) depend on the type itself.
+
+### Lower grip (8 N per finger, `--grip 8`)
+
+Success 65-90% in every cell, tips 10-25%, and the box sinks 1-3 cm in the grasp (90th percentile)
+for **all three types, rigid included, even at the slowest speed**. Loose contents are at most ~10
+points worse on fast carries (e.g. 0.5 m/s, 0.5 s wait: rigid 75%, loose 66%, oscillator 80%).
+The failures follow the total mass (0.6-1.3 kg against a friction capacity of about 16 N), not the
+contents type, and mass is visible in the wrist force at rest. So a lower grip does not create a
+decision that needs the type; it creates one that needs the mass, which needs no memory.

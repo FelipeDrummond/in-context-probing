@@ -6,7 +6,7 @@ fingers along the world y axis. Newton's method with finite differences on (q2, 
 fingertip point (the stock ee_frame target) to TARGET_TCP; joint states are written directly, so the
 solve is kinematic. The printed angles go into icp.envs.heft_lift.env_cfg.START_JOINT_POS.
 
-  uv run modal run modal_apps/heft_start_pose.py
+  uv run modal run modal_apps/heft_start_pose.py [--x 0.4 --z 0.25]
 """
 
 import modal
@@ -15,13 +15,16 @@ from icp.modal_images import icp_image
 
 app = modal.App("icp-heft-start-pose", image=icp_image)
 
-TARGET_TCP = (0.5, 0.021)  # (x, z) m in the robot root frame: the resting cube's centre (rest height 0.021)
+# (x, z) m in the robot root frame. Task A (default): the resting cube's centre (rest height 0.021).
+# Task B: --x 0.4 --z 0.25, the held box's centre.
 
 
 @app.function(gpu="L4", timeout=900)
-def solve() -> dict:
+def solve(target_x: float, target_z: float) -> dict:
   import math
   import os
+
+  TARGET_TCP = (target_x, target_z)
 
   from isaaclab.app import AppLauncher
 
@@ -73,5 +76,5 @@ def solve() -> dict:
 
 
 @app.local_entrypoint()
-def main():
-  solve.remote()
+def main(x: float = 0.5, z: float = 0.021):
+  solve.remote(x, z)

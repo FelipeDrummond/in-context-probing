@@ -124,3 +124,18 @@ pays depends on the cost of probing and on how long after the probe the decision
 2. Hidden types as three discrete classes with continuous parameters, or one continuous family.
 3. Whether Stage 2 adds a second property (for example box friction on the shelf) for
    goal-dependent probing.
+
+## Scripted check results (2026-12-19)
+
+- Grasp: holds at 20 N per finger, tilt under 2°, after two geometry fixes (grasp the top 4 cm;
+  contents and transfer along the finger axis).
+- Type from the wrist force (linear classifier, chance 33%): 97% during and just after a 0.4 s shake,
+  37% at rest 0.7 s later, 46% just after reset.
+- Carrying and placing (`modal_apps/box_place_check.py`, 2,700 carries): **100% success for every
+  type, speed (0.1-0.5 m/s) and release delay (0-1 s)**; no box tipped. The contents type does not
+  change what works.
+
+Why, and what it implies: the box tips after release only if the contents are still moving then,
+and moving contents show in the wrist force at that moment. So "when to let go" depends on the
+current state, which a memoryless policy sees; it can never need memory. Only choices made from rest
+whose harm comes at once (an impulse at the start or stop of a fast move) depend on the type itself.
